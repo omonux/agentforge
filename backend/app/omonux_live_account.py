@@ -162,3 +162,36 @@ async def okx_live_account():
     except (httpx.RequestError, ValueError, KeyError, TypeError):
         raise HTTPException(502, "Could not complete the OKX live account check.")
 
+
+
+@router.post("/alpaca")
+async def alpaca_live_account():
+    """Verify credentials against the live Trading API using an account read."""
+    api_key = read_secret("alpaca_live_api_key")
+    api_secret = read_secret("alpaca_live_api_secret")
+    if not api_key or not api_secret:
+        raise HTTPException(409, "Save the Alpaca live key ID and secret first.")
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            response = await client.get(
+                "https://api.alpaca.markets/v2/account",
+                headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
+            )
+        response.raise_for_status()
+        account = response.json()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            raise HTTPException(502, "Alpaca rejected the credentials. Check that these are live Trading API keys.") from exc
+        raise HTTPException(502, f"Alpaca account check returned HTTP {status}.") from exc
+    except (httpx.RequestError, ValueError) as exc:
+        raise HTTPException(502, "Could not complete the Alpaca account check.") from exc
+    if not isinstance(account, dict) or not isinstance(account.get("status"), str):
+        raise HTTPException(502, "Alpaca returned an unexpected account response.")
+    blocked = account.get("account_blocked") is not False or account.get("trading_blocked") is not False
+    status = account["status"]
+    notice = f"Alpaca live account verified. Status: {status}."
+    if blocked:
+        notice += " Broker trading is blocked or unverified."
+    return {"connected": True, "environment": "LIVE", "exchange": "Alpaca",
+            "account_status": status, "trading_blocked": blocked, "notice": notice}
