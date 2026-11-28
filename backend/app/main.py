@@ -131,6 +131,8 @@ async def life(app):
  workflow_scheduler=asyncio.create_task(workflow_queue_scheduler())
  youtube_telegram_task=asyncio.create_task(youtube_telegram_scheduler())
  commerce_task=asyncio.create_task(commerce_discovery_scheduler())
+ from .alpaca_paper_auto import scheduler as alpaca_scheduler
+ alpaca_task=asyncio.create_task(alpaca_scheduler())
  try:
   yield
  finally:
@@ -142,7 +144,8 @@ async def life(app):
   workflow_scheduler.cancel()
   youtube_telegram_task.cancel()
   commerce_task.cancel()
-  for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,youtube_telegram_task,commerce_task):
+  alpaca_task.cancel()
+  for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,youtube_telegram_task,commerce_task,alpaca_task):
    try: await task
    except asyncio.CancelledError: pass
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
@@ -1407,3 +1410,6 @@ async def trading_universe_scan(x:UniverseScanRequest):
 # Optional PostgreSQL audit endpoints; SQLite application storage is unchanged.
 from .neon_audit import router as neon_audit_router
 app.include_router(neon_audit_router)
+
+from .alpaca_paper_auto import router as alpaca_auto_router
+app.include_router(alpaca_auto_router)

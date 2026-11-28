@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { API, apiFetch } from "./api";
 
 export default function AlpacaPaperTicket() {
@@ -6,6 +6,43 @@ export default function AlpacaPaperTicket() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [reference, setReference] = useState("");
+
+  const [auto, setAuto] = useState<{enabled: number; message: string}>();
+  const [autoError, setAutoError] = useState("");
+  const [changing, setChanging] = useState(false);
+  const autoPath = API + "/api/v1/trading/alpaca-paper-auto";
+
+  useEffect(() => {
+    async function refresh() {
+      try {
+        const res = await apiFetch(autoPath, {signal: AbortSignal.timeout(10000)});
+        if (!res.ok) throw new Error();
+        setAuto(await res.json());
+        setAutoError("");
+      } catch {
+        setAutoError("Could not load automatic paper trading status.");
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 30000);
+    return () => window.clearInterval(timer);
+  }, [autoPath]);
+
+  async function setEnabled(enabled: boolean) {
+    setChanging(true);
+    try {
+      const res = await apiFetch(autoPath, {method: "PUT", headers: {"Content-Type": "application/json"},
+        signal: AbortSignal.timeout(15000), body: JSON.stringify({enabled})});
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not change paper automation.");
+      setAuto(data);
+      setAutoError("");
+    } catch (error) {
+      setAutoError(error instanceof Error ? error.message : "Could not change paper automation.");
+    } finally {
+      setChanging(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -47,6 +84,12 @@ export default function AlpacaPaperTicket() {
 
   return <section className="panel backtestpanel">
     <h3>Alpaca Paper stock order</h3>
+    <h4>Automatic paper trading</h4>
+    <p>Scans SPY during US market hours. The AI can approve one simulated share per market day with stop loss and take profit.</p>
+    <button className="secondary" type="button" disabled={!auto || changing} onClick={() => void setEnabled(!auto?.enabled)}>
+      {auto?.enabled ? "Pause automatic paper trading" : "Enable automatic paper trading"}
+    </button>
+    <p role="status">{autoError || auto?.message || "Loading automation status…"}</p>
     <p>Send a simulated buy limit order with a stop loss and take profit. Check fills and exit orders in your Alpaca Paper dashboard.</p>
     <form className="backtestform" onSubmit={submit}>
       <fieldset disabled={busy}>
