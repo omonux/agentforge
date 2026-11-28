@@ -21,6 +21,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 load_dotenv()
 DB=Path(os.getenv("DATABASE_PATH","./agentforge.db"))
@@ -39,6 +40,7 @@ def db():
  return connect_database(DB)
 @asynccontextmanager
 async def life(app):
+ await run_in_threadpool(ensure_auth_sessions_table)
  with db() as c:
   c.execute("CREATE TABLE IF NOT EXISTS integration_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated TEXT NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, status TEXT, result TEXT, error TEXT, created TEXT)")
@@ -677,7 +679,6 @@ def valid_session(token:str|None,secret:bytes):
   expires=int(expiry)
   if who!="owner" or expires<=int(time.time()) or not hmac.compare_digest(signature,expected):
    return False
-  ensure_auth_sessions_table()
   session_hash=hashlib.sha256(session_id.encode()).hexdigest()
   with db() as conn:
    row=conn.execute("SELECT expires_at,revoked_at FROM auth_sessions WHERE session_hash=?",(session_hash,)).fetchone()
@@ -743,7 +744,7 @@ async def require_private_workspace(request:Request,call_next):
  if not cfg:
   return JSONResponse(status_code=503,content={"detail":"Private workspace authentication is not configured."})
  secret=cfg[0]
- if not valid_session(request.cookies.get(SESSION_COOKIE),secret):
+ if not await run_in_threadpool(valid_session, request.cookies.get(SESSION_COOKIE), secret):
   return JSONResponse(status_code=401,content={"detail":"Sign in required."})
  if request.method not in ("GET","HEAD","OPTIONS"):
   cookie=request.cookies.get(CSRF_COOKIE,"")
