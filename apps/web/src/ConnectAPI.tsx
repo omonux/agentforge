@@ -23,6 +23,7 @@ function ExchangeKeyTable({ fields, values, onChange, liveChecks, testing, onTes
     { exchange: "Binance", id: "binance", environment: "LIVE · read-only", key: "binance_live_api_key", secret: "binance_live_api_secret", live: true },
     { exchange: "Bybit", id: "bybit", environment: "Testnet", key: "bybit_api_key", secret: "bybit_api_secret", live: false },
     { exchange: "Bybit", id: "bybit", environment: "LIVE · read-only", key: "bybit_live_api_key", secret: "bybit_live_api_secret", live: true },
+    { exchange: "Alpaca", id: "alpaca", environment: "LIVE · account check", key: "alpaca_live_api_key", secret: "alpaca_live_api_secret", live: true },
     { exchange: "OKX", id: "okx", environment: "LIVE · read-only", key: "okx_live_api_key", secret: "okx_live_api_secret", extra: "okx_live_api_passphrase", live: true },
   ];
   const renderField = (name: string) => {
