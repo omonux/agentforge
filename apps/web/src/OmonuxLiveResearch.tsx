@@ -97,8 +97,8 @@ export default function OmonuxLiveResearch() {
     async function loadForex() {
       const results = await Promise.all(forexSymbols.map(async symbol => {
         try {
-          const response = await apiFetch(API + "/api/v1/trading/forex/research/" + symbol + "?timeframe=M30&hours=168", {
-            signal: AbortSignal.timeout(20_000),
+          const response = await apiFetch(API + "/api/v1/trading/forex/research/" + symbol + "?timeframe=M30&hours=168&include_council=false", {
+            signal: AbortSignal.timeout(30_000),
           });
           const data = await response.json();
           if (!response.ok) throw new Error(data?.detail || "Forex research unavailable");

@@ -660,7 +660,7 @@ async def forex_candles(symbol: str, timeframe: str = "M30", hours: int = 72):
 
 
 @router.get("/research/{symbol}")
-async def forex_research(symbol: str, timeframe: str = "M30", hours: int = 168):
+async def forex_research(symbol: str, timeframe: str = "M30", hours: int = 168, include_council: bool = True):
     """Read-only Forex analysis using verified demo candles and existing council."""
     from .omonux_forex_intelligence import normalize_forex_candles, forex_research_signal, forex_risk_warning
     from .omonux_council import run_council
@@ -676,6 +676,10 @@ async def forex_research(symbol: str, timeframe: str = "M30", hours: int = 168):
     if signal["side"] == "HOLD":
         return {"symbol": symbol.upper(), "timeframe": timeframe, "signal": signal,
                 "decision": "NO_TRADE", "risk_warning": risk_warning, "reason": "Insufficient directional evidence",
+                "execution": "research_only_no_order_placed"}
+    if not include_council:
+        return {"symbol": symbol.upper(), "timeframe": timeframe, "signal": signal,
+                "risk_warning": risk_warning, "decision": "TECHNICAL_RESEARCH",
                 "execution": "research_only_no_order_placed"}
     base, key, model = current_ai_config()
     if not (base and key and model):

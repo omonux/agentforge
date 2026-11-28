@@ -502,18 +502,29 @@ async def omonux_market(symbol: str, interval: str = "30m", limit: int = 120):
 
 @app.get("/api/v1/trading/signals")
 async def omonux_signals(symbols: str = "BTCUSDT,ETHUSDT,SOLUSDT", interval: str = "30m"):
- results=[]
- requested=[item.strip() for item in symbols.split(",") if item.strip()][:10]
- if not requested: raise HTTPException(400,"Provide at least one market symbol.")
- for symbol in requested:
+ requested = [item.strip() for item in symbols.split(",") if item.strip()][:10]
+ if not requested:
+  raise HTTPException(400, "Provide at least one market symbol.")
+ try:
+  requested = list(dict.fromkeys(validate_symbol(symbol) for symbol in requested))
+  if interval not in {"5m", "15m", "30m", "1h", "4h", "1d"}:
+   raise ValueError("Unsupported market timeframe.")
+ except ValueError as exc:
+  raise HTTPException(400, str(exc)) from exc
+
+ async def read_signal(symbol):
   try:
-   candles_data=await fetch_candles(symbol,interval,120)
-   results.append(build_signal(symbol.upper(),candles_data))
-  except ValueError as e: raise HTTPException(400,str(e))
-  except httpx.HTTPStatusError as e:
-   results.append({"symbol":symbol.upper(),"status":"unavailable","error":f"Market provider HTTP {e.response.status_code}"})
-  except httpx.RequestError:
-   results.append({"symbol":symbol.upper(),"status":"unavailable","error":"Market data provider unavailable"})
+   candles = await asyncio.wait_for(fetch_candles(symbol, interval, 120), timeout=16)
+   return build_signal(symbol, candles)
+  except httpx.HTTPStatusError as exc:
+   error = f"Market provider HTTP {exc.response.status_code}"
+  except (httpx.RequestError, TimeoutError):
+   error = "Market data provider did not respond in time"
+  except ValueError as exc:
+   error = str(exc)
+  return {"symbol": symbol, "status": "unavailable", "error": error}
+
+ results = await asyncio.gather(*(read_signal(symbol) for symbol in requested))
  return {"signals":results,"mode":"research_only","source":"Binance public closed candles","disclaimer":"Signals are deterministic technical research, not financial advice. They do not place orders and do not guarantee results."}
 
 # --- Omonux Trading research watchlist; no live prices, broker connection or live execution ---
