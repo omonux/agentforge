@@ -8,7 +8,7 @@ from .omonux_profit_protection import trailing_stop
 from .omonux_stake_sizing import adaptive_paper_quantity
 from .omonux_fast_monitor import fetch_fresh_prices, paper_exit_reason
 from .omonux_early_profit import early_profit_decision
-from .omonux_exchange_market_data import fetch_both_market_candles, fetch_market_candles
+from .omonux_exchange_market_data import fetch_both_market_candles, fetch_market_candles, fetch_coinbase_research_candles
 from .omonux_universe import UNIVERSE_SYMBOLS, scan_market_universe
 from .omonux_live_books import scan_live_books
 from .omonux_council import run_council
@@ -521,8 +521,13 @@ async def omonux_signals(symbols: str = "BTCUSDT,ETHUSDT,SOLUSDT", interval: str
 
  async def read_signal(symbol):
   errors = []
-  for venue, timeout in (("binance", 8), ("bybit", 8)):
+  for venue, timeout in (("binance", 6), ("bybit", 6), ("coinbase", 6)):
    try:
+    if venue == "coinbase":
+     product, candles = await asyncio.wait_for(fetch_coinbase_research_candles(symbol, interval, 120), timeout=timeout)
+     signal = build_signal(symbol, candles)
+     signal["source"] = f"Coinbase {product} · USD research proxy"
+     return signal
     candles = await asyncio.wait_for(fetch_market_candles(venue, symbol, interval, 120), timeout=timeout)
     signal = build_signal(symbol, candles)
     signal["source"] = f"{venue.title()} Spot closed candles"
@@ -536,7 +541,7 @@ async def omonux_signals(symbols: str = "BTCUSDT,ETHUSDT,SOLUSDT", interval: str
   return {"symbol": symbol, "status": "unavailable", "error": "; ".join(errors)}
 
  results = await asyncio.gather(*(read_signal(symbol) for symbol in requested))
- return {"signals":results,"mode":"research_only","source":"Binance or Bybit Spot closed candles","disclaimer":"Signals are deterministic technical research, not financial advice. They do not place orders and do not guarantee results."}
+ return {"signals":results,"mode":"research_only","source":"Binance, Bybit, or Coinbase Spot closed candles","disclaimer":"Signals are deterministic technical research, not financial advice. They do not place orders and do not guarantee results."}
 
 # --- Omonux Trading research watchlist; no live prices, broker connection or live execution ---
 @app.get("/api/v1/trading/watchlist")
