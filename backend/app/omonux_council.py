@@ -139,6 +139,9 @@ async def _run_specialist(
         "HOLD means uncertain or insufficient. Evaluate the proposed direction: " + direction + ". "
         "Return ONLY valid JSON with keys: stance (BUY|SELL|HOLD), confidence (integer 0-100), "
         "reason (one concise paragraph), evidence (array of short observed facts), veto (boolean). "
+        "Identify one concrete condition that would invalidate the setup in your reason. "
+        "Treat unavailable evidence as unknown and distinguish observed facts from inferences. "
+        "Use confidence as an evidence-quality score, never as a probability of profit. "
         "Set veto=true only for a critical risk that should block even a majority vote."
     )
     async with semaphore:
@@ -210,16 +213,24 @@ async def run_council(
     if len(candles) < 40:
         raise ValueError("The council requires at least 40 completed candles.")
     evidence = _market_evidence(symbol, timeframe, candles, signal, multi_timeframe_candles, market_type)
-    timeout = httpx.Timeout(75.0, connect=10.0)
+    timeout = httpx.Timeout(20.0, connect=5.0)
     semaphore = asyncio.Semaphore(2)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        results = await asyncio.gather(
-            *[
+        tasks = [
+            asyncio.create_task(
                 _run_specialist(client, base_url, api_key, model, sid, name, task, evidence, semaphore, signal["side"], market_type)
-                for sid, name, task in SPECIALISTS
-            ],
-            return_exceptions=True,
-        )
+            )
+            for sid, name, task in SPECIALISTS
+        ]
+        try:
+            _, pending = await asyncio.wait(tasks, timeout=45)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = [TimeoutError("Council deadline exceeded") if task in pending else result
+                   for task, result in zip(tasks, results)]
 
     votes: list[dict[str, Any]] = []
     errors: list[str] = []

@@ -48,7 +48,7 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
    {council.errors?.length>0&&<div className="omx-auto-warning"><AlertTriangle size={15}/> Some agents failed: {council.errors.join("; ")}</div>}
    <div className="council-votes">{council.agents.map((agent:any,i:number)=><article className="council-vote" key={agent.id}>
     <div><span>{String(i+1).padStart(2,"0")}</span><b>{agent.name}</b><em className={"vote-"+agent.stance.toLowerCase()}>{agent.status==="failed"?"FAILED":agent.stance}</em></div>
-    <p>{agent.reason}</p><small>{agent.confidence}% confidence{agent.veto?" · CRITICAL VETO":""}</small>
+    <p>{agent.reason}</p>{agent.evidence?.length>0&&<ul>{agent.evidence.map((fact:string,index:number)=><li key={index}>{fact}</li>)}</ul>}<small>{agent.confidence}% confidence{agent.veto?" · CRITICAL VETO":""}</small>
    </article>)}</div>
    <div className="omx-auto-warning"><ShieldCheck size={14}/> {council.execution_gate?.required_next_step||council.notice}</div><div className="guard"><ShieldCheck size={14}/> AI decisions never submit orders. Any order still requires a fresh exchange preview, account and permission checks, risk limits, and your explicit confirmation. Evidence uses completed public candles; order-book depth, funding, open interest and verified news are not currently supplied.</div>
   </div>}
