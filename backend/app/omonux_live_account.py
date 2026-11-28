@@ -7,6 +7,8 @@ import base64
 import hashlib
 import hmac
 from datetime import datetime, timezone
+from decimal import Decimal
+from pydantic import BaseModel, Field
 import time
 from urllib.parse import urlencode
 
@@ -203,3 +205,49 @@ async def _alpaca_account(mode: str, base_url: str):
         notice += " Broker trading is blocked or unverified."
     return {"connected": True, "environment": mode.upper(), "exchange": "Alpaca",
             "account_status": status, "trading_blocked": blocked, "notice": notice}
+
+
+class AlpacaPaperBracket(BaseModel):
+    symbol: str = Field(pattern=r"^[A-Z][A-Z.]{0,9}$")
+    quantity: int = Field(ge=1, le=100)
+    entry_limit: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
+    stop_loss: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
+    take_profit: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
+    client_order_id: str = Field(pattern=r"^af-paper-[a-f0-9]{32}$")
+
+
+@router.post("/alpaca/paper/bracket")
+async def alpaca_paper_bracket(order: AlpacaPaperBracket):
+    """Submit a long-only equity bracket using Alpaca paper credentials."""
+    if not order.stop_loss < order.entry_limit < order.take_profit:
+        raise HTTPException(422, "Set stop loss below the entry limit and take profit above it.")
+    api_key = read_secret("alpaca_paper_api_key")
+    api_secret = read_secret("alpaca_paper_api_secret")
+    if not api_key or not api_secret:
+        raise HTTPException(409, "Save the Alpaca paper key ID and secret first.")
+    body = {
+        "symbol": order.symbol, "qty": str(order.quantity), "side": "buy",
+        "type": "limit", "limit_price": str(order.entry_limit),
+        "time_in_force": "gtc", "order_class": "bracket",
+        "stop_loss": {"stop_price": str(order.stop_loss)},
+        "take_profit": {"limit_price": str(order.take_profit)},
+        "client_order_id": order.client_order_id,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            response = await client.post(
+                "https://paper-api.alpaca.markets/v2/orders",
+                headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
+                json=body,
+            )
+        response.raise_for_status()
+        accepted = response.json()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise HTTPException(502, f"Alpaca paper order returned HTTP {status}. Check paper order history before retrying.") from exc
+    except (httpx.RequestError, ValueError) as exc:
+        raise HTTPException(502, "Paper order outcome is unknown. Check Alpaca using the client order ID before retrying.") from exc
+    if not isinstance(accepted, dict) or not accepted.get("id"):
+        raise HTTPException(502, "Paper order outcome is unknown. Check Alpaca before retrying.")
+    return {"environment": "PAPER", "id": accepted["id"],
+            "status": accepted.get("status"), "client_order_id": order.client_order_id}
