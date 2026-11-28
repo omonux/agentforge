@@ -71,6 +71,43 @@ def _normalize_bybit(rows: list[list[Any]], interval: str, now_ms: int) -> list[
     return sorted(candles, key=lambda item: item["time"])
 
 
+_COINBASE_GRANULARITY = {
+    "5m": "FIVE_MINUTE", "15m": "FIFTEEN_MINUTE", "30m": "THIRTY_MINUTE",
+    "1h": "ONE_HOUR", "4h": "FOUR_HOUR", "1d": "ONE_DAY",
+}
+
+
+async def fetch_coinbase_research_candles(symbol: str, interval: str, limit: int):
+    """Use a USD spot proxy for USDT research and return its actual product ID."""
+    market = validate_symbol(symbol)
+    if not market.endswith("USDT") or interval not in _COINBASE_GRANULARITY:
+        raise ValueError("Coinbase USD proxy unavailable for this market or interval.")
+    product = market[:-4] + "-USD"
+    width = _INTERVAL_MS[interval] // 1000
+    end = int(time.time()) // width * width
+    async with httpx.AsyncClient(timeout=7) as client:
+        response = await client.get(
+            f"https://api.coinbase.com/api/v3/brokerage/market/products/{product}/candles",
+            params={"start": end - width * limit, "end": end,
+                    "granularity": _COINBASE_GRANULARITY[interval], "limit": limit},
+        )
+        response.raise_for_status()
+        payload = response.json()
+    try:
+        candles = []
+        for row in payload["candles"]:
+            start = int(row["start"])
+            if start + width <= end:
+                candle = {field: float(row[field]) for field in ("open", "high", "low", "close", "volume")}
+                candles.append(dict(candle, time=start * 1000, close_time=(start + width) * 1000 - 1))
+        candles.sort(key=lambda candle: candle["time"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Coinbase candle response was invalid.") from exc
+    if len(candles) < 30 or end * 1000 - candles[-1]["close_time"] > width * 1000:
+        raise ValueError("Coinbase candles are stale or insufficient.")
+    return product, candles
+
+
 async def fetch_market_candles(
     exchange: str,
     symbol: str,
