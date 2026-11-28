@@ -39,7 +39,8 @@ _BINANCE_DEFAULT_BACKOFF_SECONDS = 90.0
 def _rate_limit_seconds(response: httpx.Response) -> float:
     retry_after = response.headers.get("Retry-After", "")
     try:
-        return min(300.0, max(30.0, float(retry_after)))
+        seconds = float(retry_after)
+        return max(30.0, seconds) if 0 <= seconds < float("inf") else _BINANCE_DEFAULT_BACKOFF_SECONDS
     except (ValueError, OverflowError):
         return _BINANCE_DEFAULT_BACKOFF_SECONDS
 

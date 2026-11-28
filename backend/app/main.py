@@ -8,7 +8,7 @@ from .omonux_profit_protection import trailing_stop
 from .omonux_stake_sizing import adaptive_paper_quantity
 from .omonux_fast_monitor import fetch_fresh_prices, paper_exit_reason
 from .omonux_early_profit import early_profit_decision
-from .omonux_exchange_market_data import fetch_both_market_candles
+from .omonux_exchange_market_data import fetch_both_market_candles, fetch_market_candles
 from .omonux_universe import UNIVERSE_SYMBOLS, scan_market_universe
 from .omonux_live_books import scan_live_books
 from .omonux_council import run_council
@@ -520,19 +520,23 @@ async def omonux_signals(symbols: str = "BTCUSDT,ETHUSDT,SOLUSDT", interval: str
   raise HTTPException(400, str(exc)) from exc
 
  async def read_signal(symbol):
-  try:
-   candles = await asyncio.wait_for(fetch_candles(symbol, interval, 120), timeout=16)
-   return build_signal(symbol, candles)
-  except httpx.HTTPStatusError as exc:
-   error = f"Market provider HTTP {exc.response.status_code}"
-  except (httpx.RequestError, TimeoutError):
-   error = "Market data provider did not respond in time"
-  except ValueError as exc:
-   error = str(exc)
-  return {"symbol": symbol, "status": "unavailable", "error": error}
+  errors = []
+  for venue, timeout in (("binance", 8), ("bybit", 8)):
+   try:
+    candles = await asyncio.wait_for(fetch_market_candles(venue, symbol, interval, 120), timeout=timeout)
+    signal = build_signal(symbol, candles)
+    signal["source"] = f"{venue.title()} Spot closed candles"
+    return signal
+   except httpx.HTTPStatusError as exc:
+    errors.append(f"{venue.title()} HTTP {exc.response.status_code}")
+   except (httpx.RequestError, TimeoutError):
+    errors.append(f"{venue.title()} data unavailable or timed out")
+   except ValueError as exc:
+    errors.append(f"{venue.title()}: {exc}")
+  return {"symbol": symbol, "status": "unavailable", "error": "; ".join(errors)}
 
  results = await asyncio.gather(*(read_signal(symbol) for symbol in requested))
- return {"signals":results,"mode":"research_only","source":"Binance public closed candles","disclaimer":"Signals are deterministic technical research, not financial advice. They do not place orders and do not guarantee results."}
+ return {"signals":results,"mode":"research_only","source":"Binance or Bybit Spot closed candles","disclaimer":"Signals are deterministic technical research, not financial advice. They do not place orders and do not guarantee results."}
 
 # --- Omonux Trading research watchlist; no live prices, broker connection or live execution ---
 @app.get("/api/v1/trading/watchlist")
