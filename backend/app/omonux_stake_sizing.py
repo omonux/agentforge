@@ -6,6 +6,8 @@ limit, and a bounded confidence tier. Never uses leverage.
 from __future__ import annotations
 import math
 
+MAX_PLANNED_STOP_LOSS_USDT = 5.0
+
 
 def adaptive_paper_quantity(*, price: float, stop: float, equity: float,
                             available_cash: float, risk_percent: float,
@@ -22,10 +24,12 @@ def adaptive_paper_quantity(*, price: float, stop: float, equity: float,
     # More confidence can allocate more, but confidence is not a probability.
     tier=0 if confidence<75 else 1 if confidence<85 else 2 if confidence<92 else 3
     preferred=(1.0,3.0,5.0,10.0)[tier]
+    stop_risk_budget = min(equity * risk_percent / 100, MAX_PLANNED_STOP_LOSS_USDT)
     stake=min(preferred,max_stake,equity*max_notional_percent/100,
-              available_cash,equity*risk_percent/100*price/stop_distance)
+              available_cash,stop_risk_budget*price/stop_distance)
     if stake<min_stake:
         return 0.0,{"reason":"Insufficient cash or risk budget for minimum paper stake",
                     "maximum_affordable_stake":round(stake,6)}
     return stake/price,{"stake_usdt":round(stake,6),"preferred_stake_usdt":preferred,
+                        "planned_stop_loss_usdt":round(stake / price * stop_distance, 6),
                         "confidence_tier":tier,"leverage":1,"mode":"paper_only"}
