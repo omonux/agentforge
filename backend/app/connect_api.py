@@ -78,6 +78,8 @@ SERVICES = [
         {"name":"bybit_api_secret","label":"Bybit testnet API secret","kind":"secret","required":False,"help":"Testnet secret. Never enable withdrawals."},
         {"name":"bybit_live_api_key","label":"Bybit LIVE read-only API key","kind":"secret","required":False,"help":"Enable Read only only. Do not grant Trade or Withdraw."},
         {"name":"bybit_live_api_secret","label":"Bybit LIVE read-only API secret","kind":"secret","required":False,"help":"Separate production read-only secret; use IP restrictions."},
+        {"name":"alpaca_paper_api_key","label":"Alpaca Paper API Key ID","kind":"secret","required":False,"help":"Use the key ID from your Alpaca Paper account."},
+        {"name":"alpaca_paper_api_secret","label":"Alpaca Paper API Secret","kind":"secret","required":False,"help":"Use the matching Paper secret."},
         {"name":"alpaca_live_api_key","label":"Alpaca live API key ID","kind":"secret","required":False,"help":"Use the key ID from your live Trading API dashboard."},
         {"name":"alpaca_live_api_secret","label":"Alpaca live API secret","kind":"secret","required":False,"help":"Use the matching live secret. Paper credentials are separate."},
         {"name":"okx_live_api_key","label":"OKX LIVE read-only API key","kind":"secret","required":False,"help":"Enable Read permission only. Do not grant Trade or Withdraw."},

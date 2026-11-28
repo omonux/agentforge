@@ -166,15 +166,23 @@ async def okx_live_account():
 
 @router.post("/alpaca")
 async def alpaca_live_account():
-    """Verify credentials against the live Trading API using an account read."""
-    api_key = read_secret("alpaca_live_api_key")
-    api_secret = read_secret("alpaca_live_api_secret")
+    return await _alpaca_account("live", "https://api.alpaca.markets")
+
+
+@router.post("/alpaca-paper")
+async def alpaca_paper_account():
+    return await _alpaca_account("paper", "https://paper-api.alpaca.markets")
+
+
+async def _alpaca_account(mode: str, base_url: str):
+    api_key = read_secret(f"alpaca_{mode}_api_key")
+    api_secret = read_secret(f"alpaca_{mode}_api_secret")
     if not api_key or not api_secret:
-        raise HTTPException(409, "Save the Alpaca live key ID and secret first.")
+        raise HTTPException(409, f"Save the Alpaca {mode} key ID and secret first.")
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
             response = await client.get(
-                "https://api.alpaca.markets/v2/account",
+                base_url + "/v2/account",
                 headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
             )
         response.raise_for_status()
@@ -182,7 +190,7 @@ async def alpaca_live_account():
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         if status in (401, 403):
-            raise HTTPException(502, "Alpaca rejected the credentials. Check that these are live Trading API keys.") from exc
+            raise HTTPException(502, f"Alpaca rejected the credentials. Check that these are {mode} Trading API keys.") from exc
         raise HTTPException(502, f"Alpaca account check returned HTTP {status}.") from exc
     except (httpx.RequestError, ValueError) as exc:
         raise HTTPException(502, "Could not complete the Alpaca account check.") from exc
@@ -190,8 +198,8 @@ async def alpaca_live_account():
         raise HTTPException(502, "Alpaca returned an unexpected account response.")
     blocked = account.get("account_blocked") is not False or account.get("trading_blocked") is not False
     status = account["status"]
-    notice = f"Alpaca live account verified. Status: {status}."
+    notice = f"Alpaca {mode} account verified. Status: {status}."
     if blocked:
         notice += " Broker trading is blocked or unverified."
-    return {"connected": True, "environment": "LIVE", "exchange": "Alpaca",
+    return {"connected": True, "environment": mode.upper(), "exchange": "Alpaca",
             "account_status": status, "trading_blocked": blocked, "notice": notice}

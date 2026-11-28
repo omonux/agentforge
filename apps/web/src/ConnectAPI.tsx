@@ -23,6 +23,7 @@ function ExchangeKeyTable({ fields, values, onChange, liveChecks, testing, onTes
     { exchange: "Binance", id: "binance", environment: "LIVE · read-only", key: "binance_live_api_key", secret: "binance_live_api_secret", live: true },
     { exchange: "Bybit", id: "bybit", environment: "Testnet", key: "bybit_api_key", secret: "bybit_api_secret", live: false },
     { exchange: "Bybit", id: "bybit", environment: "LIVE · read-only", key: "bybit_live_api_key", secret: "bybit_live_api_secret", live: true },
+    { exchange: "Alpaca", id: "alpaca-paper", environment: "PAPER · account check", key: "alpaca_paper_api_key", secret: "alpaca_paper_api_secret", live: false },
     { exchange: "Alpaca", id: "alpaca", environment: "LIVE · account check", key: "alpaca_live_api_key", secret: "alpaca_live_api_secret", live: true },
     { exchange: "OKX", id: "okx", environment: "LIVE · read-only", key: "okx_live_api_key", secret: "okx_live_api_secret", extra: "okx_live_api_passphrase", live: true },
   ];
@@ -41,12 +42,13 @@ function ExchangeKeyTable({ fields, values, onChange, liveChecks, testing, onTes
       <tbody>{rows.map(row => {
         const required = [row.key, row.secret, ...(row.extra ? [row.extra] : [])].map(fieldByName);
         const ready = required.every(field => Boolean(field?.configured));
-        const check = row.live ? liveChecks[row.id] : undefined;
+        const canCheck = row.live || row.id === "alpaca-paper";
+        const check = canCheck ? liveChecks[row.id] : undefined;
         return <tr key={row.id + row.environment}>
           <td><b>{row.exchange}</b></td><td><span className={row.live ? "exchange-env live" : "exchange-env"}>{row.environment}</span></td>
           <td>{renderField(row.key)}</td><td>{renderField(row.secret)}</td><td>{row.extra ? renderField(row.extra) : <span className="exchange-na">—</span>}</td>
           <td><div className="exchange-status">{check ? <span className={check.ok ? "exchange-result good" : "exchange-result bad"}>{check.detail}</span> : <span>{ready ? "Credentials saved" : "Not connected"}</span>}
-          {row.live && <button type="button" className="connect-test" disabled={!ready || testing === row.id + "_live"} onClick={() => onTest(row.id)}>{testing === row.id + "_live" ? "Checking…" : "Check account"}</button>}</div></td>
+          {canCheck && <button type="button" className="connect-test" disabled={!ready || testing === row.id + "_live"} onClick={() => onTest(row.id)}>{testing === row.id + "_live" ? "Checking…" : "Check account"}</button>}</div></td>
         </tr>;
       })}</tbody>
     </table>
