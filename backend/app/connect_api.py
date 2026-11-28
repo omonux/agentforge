@@ -138,19 +138,21 @@ def _save_check(service: str, status: str, message: str):
 @router.get("")
 def list_connections():
     _ensure_checks()
+    encryption_ready = _encryption_ready()
     with db() as conn:
+        saved = {row["name"] for row in conn.execute("SELECT name FROM integration_secrets").fetchall()}
         checks = {r["service"]: {"status":r["status"],"message":r["message"],"checked_at":r["checked_at"]}
                   for r in conn.execute("SELECT service,status,message,checked_at FROM integration_checks").fetchall()}
     groups = []
     for service in SERVICES:
         fields = []
         for field in service["fields"]:
-            fields.append({**field,"configured":_present(field["name"])})
+            fields.append({**field,"configured":(field["name"] in saved or bool(os.getenv(ENV_FALLBACKS.get(field["name"], ""), "").strip()))})
         required = [f for f in fields if f["required"]]
         configured = all(f["configured"] for f in required) if required else any(f["configured"] for f in fields)
         groups.append({**service,"configured":configured,"fields":fields,
                        "check":checks.get(service["id"])})
-    return {"encryption_ready":_encryption_ready(),
+    return {"encryption_ready":encryption_ready,
             "services":groups,
             "security":{"secrets_encrypted_at_rest":True,"secret_values_returned":False,
                         "live_trading_enabled":False}}

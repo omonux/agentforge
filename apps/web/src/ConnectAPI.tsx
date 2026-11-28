@@ -65,19 +65,19 @@ export default function ConnectAPI({ onNotice }: Props) {
   const [saving, setSaving] = useState("");
   const [testing, setTesting] = useState("");
   const [error, setError] = useState("");
-  const [encryptionReady, setEncryptionReady] = useState(false);
+  const [encryptionReady, setEncryptionReady] = useState<boolean | null>(null);
   const [liveChecks, setLiveChecks] = useState<Record<string, { ok: boolean; detail: string }>>({});
 
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try {
-      const response = await apiFetch(API + "/api/v1/connect-api");
+      const response = await apiFetch(API + "/api/v1/connect-api", { signal: AbortSignal.timeout(20_000) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not load integrations.");
       setServices(data.services || []);
       setEncryptionReady(Boolean(data.encryption_ready));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load integrations.");
+      setError(e instanceof Error && e.name !== "TimeoutError" ? e.message : "Could not load integrations. Click Refresh to retry.");
     } finally { setLoading(false); }
   }, []);
 
@@ -172,9 +172,9 @@ export default function ConnectAPI({ onNotice }: Props) {
     <div className="connect-summary">
       <div><b>{configured}/{total}</b><span>Services configured</span></div>
       <div><b>{services.reduce((n, s) => n + s.fields.filter(f => f.configured).length, 0)}</b><span>Credentials saved</span></div>
-      <div className={encryptionReady ? "connect-encryption good" : "connect-encryption warn"}><LockKeyhole size={17}/><span>{encryptionReady ? "Encrypted storage ready" : "Encryption key required"}</span></div>
+      <div className={encryptionReady ? "connect-encryption good" : "connect-encryption warn"}><LockKeyhole size={17}/><span>{encryptionReady ? "Encrypted storage ready" : encryptionReady === false ? "Encryption key required" : loading ? "Checking encrypted storage…" : "Encryption status unavailable"}</span></div>
     </div>
-    {!encryptionReady && <div className="connect-warning"><CircleAlert size={17}/><div><b>One-time security setup required</b><p>Set <code>SECRET_ENCRYPTION_KEY</code> in <code>backend/.env</code> (or your private hosting environment) before saving credentials. Generate it with <code>python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"</code>. Back it up securely. If it is lost, saved credentials cannot be decrypted.</p></div></div>}
+    {encryptionReady === false && <div className="connect-warning"><CircleAlert size={17}/><div><b>One-time security setup required</b><p>Set <code>SECRET_ENCRYPTION_KEY</code> in <code>backend/.env</code> (or your private hosting environment) before saving credentials. Generate it with <code>python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"</code>. Back it up securely. If it is lost, saved credentials cannot be decrypted.</p></div></div>}
     {error && <div className="connect-error"><CircleAlert size={15}/>{error}</div>}
     {loading ? <div className="connect-loading"><LoaderCircle size={18}/> Loading integrations…</div> : <div className="connect-groups">
       {services.map(service => <article className="connect-card" key={service.id}>
