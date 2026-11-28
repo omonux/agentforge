@@ -61,8 +61,13 @@ async def life(app):
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_events(id TEXT PRIMARY KEY,event_type TEXT NOT NULL,symbol TEXT,details TEXT,pnl REAL,created TEXT NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS trading_safety_state(id INTEGER PRIMARY KEY CHECK(id=1),emergency_stopped INTEGER NOT NULL DEFAULT 0,reason TEXT,updated TEXT NOT NULL)")
   c.execute("INSERT OR IGNORE INTO trading_safety_state(id,updated) VALUES(1,?)",(stamp(),))
-  c.execute("CREATE TABLE IF NOT EXISTS council_scan_state(id INTEGER PRIMARY KEY CHECK(id=1),last_candle_time INTEGER NOT NULL,updated TEXT NOT NULL)")
-  c.execute("CREATE TABLE IF NOT EXISTS council_symbol_scan_state(symbol TEXT PRIMARY KEY,last_candle_time INTEGER NOT NULL,updated TEXT NOT NULL)")
+  c.execute("CREATE TABLE IF NOT EXISTS council_scan_state(id INTEGER PRIMARY KEY CHECK(id=1),last_candle_time BIGINT NOT NULL,updated TEXT NOT NULL)")
+  c.execute("CREATE TABLE IF NOT EXISTS council_symbol_scan_state(symbol TEXT PRIMARY KEY,last_candle_time BIGINT NOT NULL,updated TEXT NOT NULL)")
+  if is_postgres():
+   for table in ("council_scan_state", "council_symbol_scan_state"):
+    column = next(row for row in c.execute(f"PRAGMA table_info({table})") if row["name"] == "last_candle_time")
+    if column["type"] == "integer":
+     c.execute(f"ALTER TABLE {table} ALTER COLUMN last_candle_time TYPE BIGINT")
  async def live_reconciliation_scheduler():
   # Import lazily to avoid the main/router import cycle. Only recorded orders
   # are queried; this worker never creates, modifies or cancels exchange orders.
