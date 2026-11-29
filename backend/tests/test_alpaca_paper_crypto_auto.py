@@ -1,7 +1,29 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from app.alpaca_paper_crypto_auto import _bars_signal, _planned_quantity
+from app.alpaca_paper_crypto_auto import (
+    CRYPTO_BARS_TOTAL_LIMIT,
+    CRYPTO_SCAN_CANDLES,
+    UNIVERSE,
+    _bars_params,
+    _bars_signal,
+    _planned_quantity,
+)
+
+
+def test_crypto_bars_request_has_enough_total_rows_for_every_pair():
+    end = datetime.now(timezone.utc)
+
+    params = _bars_params(list(UNIVERSE), end)
+
+    assert params["symbols"] == ",".join(UNIVERSE)
+    assert params["timeframe"] == "5Min"
+    assert datetime.fromisoformat(params["end"]) == end
+    assert end - datetime.fromisoformat(params["start"]) == timedelta(minutes=5 * CRYPTO_SCAN_CANDLES)
+    assert params["sort"] == "asc"
+    # Alpaca applies `limit` across all symbols, so it must cover each
+    # symbol's entire requested candle window, not just 100 rows total.
+    assert CRYPTO_BARS_TOTAL_LIMIT >= len(UNIVERSE) * CRYPTO_SCAN_CANDLES
 
 
 def test_crypto_scan_uses_completed_candles_and_filters_an_open_bar():
