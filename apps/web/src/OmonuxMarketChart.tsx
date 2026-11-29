@@ -13,8 +13,10 @@ export default function OmonuxMarketChart({interval,onNotice}:{interval:string;o
   type StreamEndpoint={name:string;url:()=>string;subscribe?:string;parse:(message:any)=>StreamUpdate|null};
   let stopped=false, failures=0, endpointIndex=0, lastCandleAt=0, connectedAt=0;
   const minute=({"5m":"5","15m":"15","30m":"30","1h":"60","4h":"240","1d":"D"} as Record<string,string>)[interval]||"30";
+  const binanceParser=(message:any):StreamUpdate|null=>{const k=message?.k;if(!k||message.s!==symbol)return null;return{candle:{time:Number(k.t),open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c),volume:Number(k.v)},closed:k.x===true}};
   const endpoints:StreamEndpoint[]=[
-   {name:"Binance",url:()=>"wss://stream.binance.com:9443/ws/"+symbol.toLowerCase()+"@kline_"+interval,parse:(message:any)=>{const k=message?.k;if(!k||message.s!==symbol)return null;return{candle:{time:Number(k.t),open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c),volume:Number(k.v)},closed:k.x===true}}},
+   {name:"Binance · 443",url:()=>"wss://stream.binance.com:443/ws/"+symbol.toLowerCase()+"@kline_"+interval,parse:binanceParser},
+   {name:"Binance · 9443",url:()=>"wss://stream.binance.com:9443/ws/"+symbol.toLowerCase()+"@kline_"+interval,parse:binanceParser},
    {name:"Bybit",url:()=>"wss://stream.bybit.com/v5/public/spot",subscribe:JSON.stringify({op:"subscribe",args:[`kline.${minute}.${symbol}`]}),parse:(message:any)=>{const row=Array.isArray(message?.data)?message.data[0]:null;if(!row||!String(message?.topic||"").startsWith(`kline.${minute}.${symbol}`))return null;return{candle:{time:Number(row.start),open:Number(row.open),high:Number(row.high),low:Number(row.low),close:Number(row.close),volume:Number(row.volume)},closed:row.confirm===true}}},
   ];
   const schedule=(delay:number)=>{if(stopped)return;ST("Reconnecting");retry=window.setTimeout(connect,delay)};
