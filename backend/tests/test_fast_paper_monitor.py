@@ -20,6 +20,7 @@ def test_fast_monitor_exit_without_ai(tmp_path,monkeypatch):
     with main.db() as conn:
         conn.execute("CREATE TABLE auto_trade_positions(id TEXT PRIMARY KEY,symbol TEXT,side TEXT,quantity REAL,entry_price REAL,stop_price REAL,target_price REAL,opened TEXT)")
         conn.execute("CREATE TABLE auto_trade_events(id TEXT PRIMARY KEY,event_type TEXT,symbol TEXT,details TEXT,pnl REAL,created TEXT)")
+        conn.execute("CREATE TABLE paper_initial_stops(position_id TEXT PRIMARY KEY, stop_price DOUBLE PRECISION NOT NULL)")
         conn.execute("INSERT INTO auto_trade_positions VALUES(?,?,?,?,?,?,?,?)",
                      ("p1","BTCUSDT","BUY",.1,100,98,104,"2026-01-01"))
     async def quotes(symbols):
@@ -39,6 +40,7 @@ def test_missing_quote_fails_closed(tmp_path,monkeypatch):
     with main.db() as conn:
         conn.execute("CREATE TABLE auto_trade_positions(id TEXT PRIMARY KEY,symbol TEXT,side TEXT,quantity REAL,entry_price REAL,stop_price REAL,target_price REAL,opened TEXT)")
         conn.execute("CREATE TABLE auto_trade_events(id TEXT PRIMARY KEY,event_type TEXT,symbol TEXT,details TEXT,pnl REAL,created TEXT)")
+        conn.execute("CREATE TABLE paper_initial_stops(position_id TEXT PRIMARY KEY, stop_price DOUBLE PRECISION NOT NULL)")
         conn.execute("INSERT INTO auto_trade_positions VALUES(?,?,?,?,?,?,?,?)",
                      ("p1","ETHUSDT","SELL",1,100,102,95,"2026-01-01"))
     async def no_quotes(symbols):

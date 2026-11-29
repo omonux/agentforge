@@ -20,3 +20,10 @@ def test_invalid_position_rejected():
         trailing_stop("BUY",100,102,105)
     with pytest.raises(ValueError):
         trailing_stop("SELL",100,98,95)
+
+
+def test_trailing_keeps_original_risk_after_crossing_entry():
+    assert trailing_stop("BUY", 100, 100.5, 103, initial_stop=98) == 101.5
+    assert trailing_stop("BUY", 100, 101.5, 102, initial_stop=98) == 101.5
+    assert trailing_stop("SELL", 100, 99.5, 97, initial_stop=102) == 98.5
+    assert trailing_stop("SELL", 100, 98.5, 98, initial_stop=102) == 98.5
