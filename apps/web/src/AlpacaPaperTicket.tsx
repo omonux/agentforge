@@ -2,6 +2,7 @@ import "./alpaca-workspace.css";
 import "./alpaca-performance.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { API, apiFetch } from "./api";
+import AlpacaCryptoPaperAuto from "./AlpacaCryptoPaperAuto";
 
 type PaperPerformance = {
   realized_pnl_usd: number;
@@ -225,8 +226,8 @@ export default function AlpacaPaperTicket() {
   const events = auto?.activity ?? [];
   return <section id="alpaca-paper-workspace" className="panel alpaca-workspace" aria-labelledby="alpaca-title">
     <header className="alpaca-header">
-      <div><span className="alpaca-mode">Alpaca Paper</span><h3 id="alpaca-title">Stock trading workspace</h3>
-      <p>Monitor simulated orders, account values, and your AI’s decisions.</p></div>
+      <div><span className="alpaca-mode">Alpaca Paper</span><h3 id="alpaca-title">Stocks + crypto workspace</h3>
+      <p>U.S.-listed stocks follow U.S. market hours; crypto has a separate 24/7 paper scanner.</p></div>
       <button className="secondary" type="button" disabled={refreshing} onClick={() => void refreshFigures()}>
         {refreshing ? "Refreshing…" : "Refresh balances and price"}
       </button>
@@ -287,6 +288,7 @@ export default function AlpacaPaperTicket() {
       </details> : null}
       <p className="ai-performance-note">Research ranks recent completed 5-minute candles, momentum, volume, and room to resistance. Historical signals cannot identify guaranteed winners. This scanner sends paper orders only.</p>
     </section>
+    <AlpacaCryptoPaperAuto />
     <section className="ai-performance" aria-labelledby="ai-performance-title" aria-live="polite">
       <div className="ai-performance-head">
         <div><span>AI · ALPACA PAPER</span><h4 id="ai-performance-title">AI trade results</h4></div>
