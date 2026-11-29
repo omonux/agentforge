@@ -139,7 +139,7 @@ async def configure(settings: Settings):
                 response = await client.get(PAPER + "/v2/account")
                 response.raise_for_status()
                 account = response.json()
-            if account.get("status") != "ACTIVE" or account.get("trading_blocked") is True or account.get("account_blocked") is True:
+            if account.get("status") != "ACTIVE" or account.get("trading_blocked") is not False or account.get("account_blocked") is not False:
                 raise HTTPException(409, "Alpaca Paper account is not active or is blocked from trading.")
         except HTTPException:
             raise
@@ -467,6 +467,7 @@ async def _scan():
                     })
                 except (KeyError, TypeError, ValueError):
                     continue
+            normalized.sort(key=lambda candle: candle["time"])
             if not normalized or now - normalized[-1]["_opened"] > freshness:
                 raise ValueError(f"Alpaca {interval} candles are stale or unavailable.")
             return normalized[-limit:]
