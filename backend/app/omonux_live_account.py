@@ -209,13 +209,23 @@ async def _alpaca_account(mode: str, base_url: str):
             "account_status": status, "trading_blocked": blocked, "notice": notice}
 
 
+MAX_PAPER_PLANNED_RISK_USD = Decimal("5.00")
+
+
+def _validate_paper_risk(quantity: int, entry: Decimal, stop: Decimal) -> Decimal:
+    planned_risk = (entry - stop) * quantity
+    if planned_risk > MAX_PAPER_PLANNED_RISK_USD:
+        raise HTTPException(422, "Planned loss at the stop exceeds the $5 paper-order risk limit. Reduce quantity or move the stop closer.")
+    return planned_risk
+
+
 class AlpacaPaperBracket(BaseModel):
     symbol: str = Field(pattern=r"^[A-Z][A-Z.]{0,9}$")
     quantity: int = Field(ge=1, le=100)
     entry_limit: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
     stop_loss: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
     take_profit: Decimal = Field(gt=0, max_digits=9, decimal_places=2)
-    client_order_id: str = Field(pattern=r"^af-paper-[a-f0-9]{32}$")
+    client_order_id: str = Field(pattern=r"^af-(?:paper|auto)-[a-f0-9]{32}$")
 
 
 @router.post("/alpaca/paper/bracket")
@@ -223,6 +233,7 @@ async def alpaca_paper_bracket(order: AlpacaPaperBracket):
     """Submit a long-only equity bracket using Alpaca paper credentials."""
     if not order.stop_loss < order.entry_limit < order.take_profit:
         raise HTTPException(422, "Set stop loss below the entry limit and take profit above it.")
+    _validate_paper_risk(order.quantity, order.entry_limit, order.stop_loss)
     api_key = await run_in_threadpool(read_secret, "alpaca_paper_api_key")
     api_secret = await run_in_threadpool(read_secret, "alpaca_paper_api_secret")
     if not api_key or not api_secret:

@@ -1,6 +1,19 @@
 import "./alpaca-workspace.css";
+import "./alpaca-performance.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { API, apiFetch } from "./api";
+
+type PaperPerformance = {
+  realized_pnl_usd: number;
+  unrealized_pnl_usd: number | null;
+  ai_orders: number;
+  closed_trades: number;
+  winning_trades: number;
+  losing_trades: number;
+  open_positions: {symbol: string; quantity: number; entry_price: number; mark_price?: number; unrealized_pnl_usd?: number}[];
+  latest_ai_action: string;
+  notice: string;
+};
 
 export default function AlpacaPaperTicket() {
   const submitting = useRef(false);
@@ -11,7 +24,31 @@ export default function AlpacaPaperTicket() {
   const [auto, setAuto] = useState<{enabled: number; message: string; activity?: {id: string; created: string; message: string}[]}>();
   const [autoError, setAutoError] = useState("");
   const [changing, setChanging] = useState(false);
+  const [performance, setPerformance] = useState<PaperPerformance>();
+  const [performanceError, setPerformanceError] = useState("");
+  const [performanceRefreshing, setPerformanceRefreshing] = useState(false);
   const autoPath = API + "/api/v1/trading/alpaca-paper-auto";
+
+  async function refreshPerformance() {
+    setPerformanceRefreshing(true);
+    try {
+      const res = await apiFetch(autoPath + "/performance", {signal: AbortSignal.timeout(20000)});
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Could not load AI trade results.");
+      setPerformance(data);
+      setPerformanceError("");
+    } catch (error) {
+      setPerformanceError(error instanceof Error ? error.message : "Could not load AI trade results.");
+    } finally {
+      setPerformanceRefreshing(false);
+    }
+  }
+
+  useEffect(() => {
+    void refreshPerformance();
+    const timer = window.setInterval(() => void refreshPerformance(), 60000);
+    return () => window.clearInterval(timer);
+  }, [autoPath]);
 
   useEffect(() => {
     async function refresh() {
@@ -91,8 +128,13 @@ export default function AlpacaPaperTicket() {
     const entry = Number(fields.get("entry_limit"));
     const stop = Number(fields.get("stop_loss"));
     const target = Number(fields.get("take_profit"));
+    const quantity = Number(fields.get("quantity"));
     if (!(stop < entry && entry < target)) {
       setResult("Set the stop below entry and the target above entry.");
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity < 1 || (entry - stop) * quantity > 5 + 1e-9) {
+      setResult("Planned loss at the stop must be $5 or less. Reduce the shares or move the stop closer.");
       return;
     }
     if (!window.confirm("Send this simulated bracket order to Alpaca Paper?")) return;
@@ -106,7 +148,7 @@ export default function AlpacaPaperTicket() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(20_000),
-        body: JSON.stringify({ symbol, quantity: Number(fields.get("quantity")),
+        body: JSON.stringify({ symbol, quantity,
           entry_limit: entry, stop_loss: stop, take_profit: target, client_order_id: clientOrderId }),
       });
       const data = await response.json();
@@ -121,6 +163,10 @@ export default function AlpacaPaperTicket() {
     }
   }
 
+  const usd = (value: number | null | undefined) => value == null || !Number.isFinite(value)
+    ? "Unavailable" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(2)}`;
+  const pnlState = (value: number | null | undefined) => value == null ? "unknown"
+    : value > 0 ? "gain" : value < 0 ? "loss" : "flat";
   const events = auto?.activity ?? [];
   return <section className="panel alpaca-workspace" aria-labelledby="alpaca-title">
     <header className="alpaca-header">
@@ -135,7 +181,7 @@ export default function AlpacaPaperTicket() {
         <div key={label}><dt>{label}</dt><dd>{figures[label] ?? "Refresh to load"}</dd></div>)}
     </dl>
     <div className="alpaca-engine">
-      <div><h4>Automatic paper trading</h4><p>SPY · US market hours · Up to one simulated share per day</p></div>
+      <div><h4>Automatic paper trading</h4><p>SPY · US market hours · Up to one share per day · Planned stop risk capped at $5</p></div>
       <button className="alpaca-switch" data-state={auto ? (auto.enabled ? "on" : "off") : "unknown"}
         type="button" role="switch" aria-label="Automatic Alpaca paper trading"
         aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
@@ -144,6 +190,21 @@ export default function AlpacaPaperTicket() {
       </button>
       <p className="alpaca-status" role="status">{autoError || auto?.message || "Loading automation status…"}</p>
     </div>
+    <section className="ai-performance" aria-labelledby="ai-performance-title" aria-live="polite">
+      <div className="ai-performance-head">
+        <div><span>AI · ALPACA PAPER</span><h4 id="ai-performance-title">AI trade results</h4></div>
+        <button className="secondary" type="button" disabled={performanceRefreshing} onClick={() => void refreshPerformance()}>
+          {performanceRefreshing ? "Checking…" : "Refresh results"}
+        </button>
+      </div>
+      <div className="ai-performance-grid">
+        <article><small>Closed-trade P&amp;L</small><strong data-result={pnlState(performance?.realized_pnl_usd)}>{usd(performance?.realized_pnl_usd)}</strong><span>{performance?.closed_trades ?? "—"} closed AI trades</span></article>
+        <article><small>Open-trade P&amp;L</small><strong data-result={pnlState(performance?.unrealized_pnl_usd)}>{performance?.open_positions.length ? usd(performance.unrealized_pnl_usd) : "No open AI trade"}</strong><span>{performance?.open_positions.length ? "Broker mark · before fees" : "Waiting for a filled AI entry"}</span></article>
+        <article><small>AI trade record</small><strong>{performance ? `${performance.winning_trades} wins · ${performance.losing_trades} losses` : "Loading…"}</strong><span>{performance?.ai_orders ?? 0} AI orders tracked</span></article>
+      </div>
+      <div className="ai-performance-action"><b>What the AI is doing</b><span>{performanceError || performance?.latest_ai_action || "Checking the latest AI activity…"}</span></div>
+      <p className="ai-performance-note">{performance?.notice || "AI-only results are read from Alpaca Paper order history. No paper order has been sent by this check."} Earlier AI entries may not be included.</p>
+    </section>
     <section className="alpaca-history" aria-labelledby="alpaca-history-title">
       <h4 id="alpaca-history-title">AI decision history</h4>
       <p>Scan results, BUY or WAIT explanations, and planned exits. Confirm fills and executed exits in Alpaca Paper Orders.</p>
@@ -159,11 +220,11 @@ export default function AlpacaPaperTicket() {
     </section>
     <details className="alpaca-ticket">
       <summary>Manual paper order</summary>
-      <p>Send a simulated stock entry with a stop loss and take profit.</p>
+      <p>Manual paper orders are also limited to $5 planned stop risk. Gaps or slippage can make the actual loss larger.</p>
     <form className="backtestform" onSubmit={submit}>
       <fieldset disabled={busy}>
         <label>Stock symbol<input name="symbol" maxLength={10} required placeholder="e.g. SPY"/></label>
-        <label>Whole shares<input name="quantity" type="number" min="1" max="100" step="1" defaultValue="1" required/></label>
+        <label>Whole shares (planned stop risk ≤ $5)<input name="quantity" type="number" min="1" max="100" step="1" defaultValue="1" required/></label>
         <label>Entry limit (USD)<input name="entry_limit" type="number" min="0.01" max="9999999.99" step="0.01" required/></label>
         <label>Stop loss (USD)<input name="stop_loss" type="number" min="0.01" max="9999999.99" step="0.01" required/></label>
         <label>Take profit (USD)<input name="take_profit" type="number" min="0.01" max="9999999.99" step="0.01" required/></label>
