@@ -32,7 +32,7 @@ _ALLOWED = {"BUY", "SELL", "HOLD"}
 
 
 def _market_evidence(symbol: str, timeframe: str, candles: list[dict[str, Any]], signal: dict[str, Any], multi_timeframe_candles: dict[str, list[dict[str, Any]]] | None = None, market_type: str = "crypto") -> dict[str, Any]:
-    if market_type not in {"crypto", "forex"}:
+    if market_type not in {"crypto", "forex", "stock"}:
         raise ValueError("Unsupported market type")
     closes = [float(c["close"]) for c in candles]
     volumes = [float(c.get("volume", 0)) for c in candles]
@@ -60,7 +60,11 @@ def _market_evidence(symbol: str, timeframe: str, candles: list[dict[str, Any]],
     return {
         "symbol": symbol,
         "timeframe": timeframe,
-        "data_source": "Binance public OHLCV" if market_type == "crypto" else "verified MT5 Forex completed candles",
+        "data_source": (
+            "Binance public OHLCV" if market_type == "crypto"
+            else "Alpaca IEX completed stock candles" if market_type == "stock"
+            else "verified MT5 Forex completed candles"
+        ),
         "market_type": market_type,
         "closed_candle_count": len(candles),
         "latest_closed_candle_time_ms": candles[-1]["time"],
@@ -75,7 +79,7 @@ def _market_evidence(symbol: str, timeframe: str, candles: list[dict[str, Any]],
         "limitations": [
             "Only completed candles are supplied.",
             "No verified news feed or independently verified execution liquidity is available.",
-            "Forex tick volume, if present, is not centralized market-wide traded volume." if market_type == "forex" else "No order-book depth, spread, funding or open interest is available.",
+            "Forex tick volume, if present, is not centralized market-wide traded volume." if market_type == "forex" else "No order-book depth, spread, funding or open interest is available." if market_type == "crypto" else "IEX is a limited US equity feed; this analysis does not include all-market depth, news, or extended-hours liquidity.",
             "No other timeframe is fetched unless explicitly supplied.",
             "This is not a prediction or guarantee of future returns.",
         ],
@@ -208,7 +212,7 @@ async def run_council(
     """Run all twelve specialists; fail closed if any specialist fails."""
     if not (base_url and api_key and model):
         raise RuntimeError("AI provider is not configured; the twelve-agent council cannot run.")
-    if market_type not in {"crypto", "forex"}:
+    if market_type not in {"crypto", "forex", "stock"}:
         raise ValueError("Unsupported market type")
     if len(candles) < 40:
         raise ValueError("The council requires at least 40 completed candles.")
