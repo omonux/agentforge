@@ -181,7 +181,7 @@ export default function AlpacaPaperTicket() {
         <div key={label}><dt>{label}</dt><dd>{figures[label] ?? "Refresh to load"}</dd></div>)}
     </dl>
     <div className="alpaca-engine">
-      <div><h4>Automatic paper trading</h4><p>SPY · US market hours · Up to one share per day · Planned stop risk capped at $5</p></div>
+      <div><h4>Automatic paper trading</h4><p>SPY · 5-minute scans · One share per day. The AI checks momentum; a paper bracket targets recent resistance with a $5 planned-risk stop. If resistance is reached before the target fills, the exit manager raises the broker stop to 1% below resistance. The monitor checks every 30 seconds while an AI order is active; gaps can affect fills.</p></div>
       <button className="alpaca-switch" data-state={auto ? (auto.enabled ? "on" : "off") : "unknown"}
         type="button" role="switch" aria-label="Automatic Alpaca paper trading"
         aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
