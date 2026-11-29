@@ -1,0 +1,31 @@
+.alpaca-workspace{display:grid;gap:18px;padding:clamp(16px,3vw,28px);color:#edf2fa}
+.alpaca-workspace h3,.alpaca-workspace h4,.alpaca-workspace p{margin:0}
+.alpaca-workspace p{color:#aebdd0;line-height:1.55}
+.alpaca-header,.alpaca-engine{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.alpaca-header h3{font-size:clamp(20px,3vw,28px);margin:6px 0}
+.alpaca-mode,.alpaca-history li b{display:inline-block;padding:4px 9px;border-radius:20px;background:#28314c;color:#d1dbff;font-size:.75rem}
+.alpaca-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;margin:0}
+.alpaca-metrics>div,.alpaca-engine,.alpaca-history,.alpaca-ticket{padding:16px;background:#111b2a;border:1px solid #334155;border-radius:12px}
+.alpaca-metrics dt,.alpaca-history time{color:#aebdd0;font-size:.8rem}
+.alpaca-metrics dd{margin:8px 0 0;font-weight:600;overflow-wrap:anywhere}
+.alpaca-status{width:100%;padding-top:10px;border-top:1px solid #334155}
+.alpaca-switch{display:inline-flex;align-items:center;gap:9px;background:#572431;color:#fff;border:1px solid #b75870;border-radius:24px;padding:7px 12px;cursor:pointer}
+.alpaca-switch[data-state=on]{background:#174a38;border-color:#4cb889}
+.alpaca-switch[data-state=unknown]{background:#2c3a50;border-color:#718098}
+.alpaca-switch:disabled{cursor:wait;opacity:.75}
+.alpaca-track{display:block;position:relative;width:30px;height:16px;border-radius:16px;background:#0005}
+.alpaca-track:after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:100%;background:#fff}
+.alpaca-switch[data-state=on] .alpaca-track:after{transform:translateX(14px)}
+.alpaca-history>p,.alpaca-ticket>p{margin-top:7px}
+.alpaca-history ol{list-style:none;margin:12px 0 0;padding:0;max-height:340px;overflow:auto}
+.alpaca-history li{border-left:2px solid #526584;padding:8px 12px;overflow-wrap:anywhere}
+.alpaca-history li+li{border-top:1px solid #334155}
+.alpaca-history li>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:4px}
+.alpaca-history li b[data-kind=BUY],.alpaca-history li b[data-kind=Acknowledged]{background:#174a38;color:#b7f4d6}
+.alpaca-history li b[data-kind=WAIT]{background:#483b26;color:#ffe1a1}
+.alpaca-empty{padding:10px 0}
+.alpaca-ticket summary{cursor:pointer;font-weight:650}
+.alpaca-ticket form{display:grid;gap:12px;margin-top:12px}
+.alpaca-ticket fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px;padding:0;margin:0;border:0;min-width:0}
+.alpaca-ticket .primary{justify-self:start}
+.alpaca-ticket [role=status]{margin-top:8px;overflow-wrap:anywhere}

@@ -1,3 +1,4 @@
+import "./alpaca-workspace.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { API, apiFetch } from "./api";
 
@@ -120,32 +121,45 @@ export default function AlpacaPaperTicket() {
     }
   }
 
-  return <section className="panel backtestpanel">
-    <h3>Alpaca Paper stock order</h3>
-    <h4>Alpaca balances and stock price</h4>
-    <button className="secondary" type="button" disabled={refreshing} onClick={() => void refreshFigures()}>
-      {refreshing ? "Refreshing…" : "Refresh balances and price"}
-    </button>
-    <dl aria-live="polite">{Object.entries(figures).map(([label, value]) =>
-      <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    <h4>Automatic paper trading</h4>
-    <p>Scans SPY during US market hours. The AI can approve one simulated share per market day with stop loss and take profit.</p>
-    <button className="secondary" type="button" role="switch" aria-label="Automatic Alpaca paper trading"
-      aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
-      style={{background: auto ? (auto.enabled ? "#14643c" : "#8b2532") : undefined, color: "#fff"}}
-      onClick={() => void setEnabled(!auto?.enabled)}>
-      {changing ? "Updating…" : !auto ? "Checking…" : auto.enabled ? "ON · Enabled" : "OFF · Disabled"}
-    </button>
-    <p role="status">{autoError || auto?.message || "Loading automation status…"}</p>
-    <details open>
-      <summary>AI decision history</summary>
-      <p>See what the stock scanner checked, the AI's BUY or WAIT explanation, and any paper order acknowledgement. This AI does not produce a numeric confidence score.</p>
-      <p>Entry acknowledgement records Alpaca's response. Check Alpaca Paper Orders for fills and stop-loss or take-profit execution.</p>
-      {auto?.activity?.length ? <ol>{auto.activity.map(event =>
-        <li key={event.id}><time dateTime={event.created}>{new Date(event.created).toLocaleString()}</time> · {event.message}</li>
-      )}</ol> : <p>New scans will appear here after automation runs.</p>}
-    </details>
-    <p>Send a simulated buy limit order with a stop loss and take profit. Check fills and exit orders in your Alpaca Paper dashboard.</p>
+  const events = auto?.activity ?? [];
+  return <section className="panel alpaca-workspace" aria-labelledby="alpaca-title">
+    <header className="alpaca-header">
+      <div><span className="alpaca-mode">Alpaca Paper</span><h3 id="alpaca-title">Stock trading workspace</h3>
+      <p>Monitor simulated orders, account values, and your AI’s decisions.</p></div>
+      <button className="secondary" type="button" disabled={refreshing} onClick={() => void refreshFigures()}>
+        {refreshing ? "Refreshing…" : "Refresh balances and price"}
+      </button>
+    </header>
+    <dl className="alpaca-metrics" aria-live="polite">
+      {["Paper account", "Live account", "SPY · latest IEX trade"].map(label =>
+        <div key={label}><dt>{label}</dt><dd>{figures[label] ?? "Refresh to load"}</dd></div>)}
+    </dl>
+    <div className="alpaca-engine">
+      <div><h4>Automatic paper trading</h4><p>SPY · US market hours · Up to one simulated share per day</p></div>
+      <button className="alpaca-switch" data-state={auto ? (auto.enabled ? "on" : "off") : "unknown"}
+        type="button" role="switch" aria-label="Automatic Alpaca paper trading"
+        aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
+        onClick={() => void setEnabled(!auto?.enabled)}>
+        <span className="alpaca-track" aria-hidden="true"/>{changing ? "Updating…" : !auto ? "Checking…" : auto.enabled ? "Enabled" : "Disabled"}
+      </button>
+      <p className="alpaca-status" role="status">{autoError || auto?.message || "Loading automation status…"}</p>
+    </div>
+    <section className="alpaca-history" aria-labelledby="alpaca-history-title">
+      <h4 id="alpaca-history-title">AI decision history</h4>
+      <p>Scan results, BUY or WAIT explanations, and planned exits. Confirm fills and executed exits in Alpaca Paper Orders.</p>
+      {events.length ? <ol>{events.map(event => {
+        const kind = event.message.startsWith("AI assessment: BUY") ? "BUY"
+          : event.message.includes("WAIT") ? "WAIT"
+          : event.message.startsWith("Alpaca Paper acknowledged") ? "Acknowledged"
+          : event.message.startsWith("Paper bracket planned") ? "Order plan" : "Scan";
+        return <li key={event.id}><div><b data-kind={kind}>{kind}</b>
+          <time dateTime={event.created}>{new Date(event.created).toLocaleString()}</time></div>
+          <p>{event.message}</p></li>;
+      })}</ol> : <p className="alpaca-empty">New scans will appear here after automation runs.</p>}
+    </section>
+    <details className="alpaca-ticket">
+      <summary>Manual paper order</summary>
+      <p>Send a simulated stock entry with a stop loss and take profit.</p>
     <form className="backtestform" onSubmit={submit}>
       <fieldset disabled={busy}>
         <label>Stock symbol<input name="symbol" maxLength={10} required placeholder="e.g. SPY"/></label>
@@ -157,5 +171,6 @@ export default function AlpacaPaperTicket() {
       <button className="primary" disabled={busy}>{busy ? "Submitting…" : "Submit paper order"}</button>
     </form>
     <div role="status">{result}{reference && <p>Client order ID: {reference}</p>}</div>
+    </details>
   </section>;
 }
