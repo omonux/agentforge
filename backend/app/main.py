@@ -833,12 +833,15 @@ async def monitor_paper_positions():
      reason="EARLY_NET_PROFIT"
     if reason:
      # Estimated net after round-trip fees and slippage; paper only.
-     pnl=estimated_net
+     details = (f"{reason}; fast_quote_monitor; simulated_spot_price={price:.8f}; "
+                f"estimated_net_pnl={estimated_net:.6f}; estimated_cost={estimated_cost:.6f}")
      with db() as conn:
-      deleted=conn.execute("DELETE FROM auto_trade_positions WHERE id=?",(pos["id"],)).rowcount
+      deleted = conn.execute("DELETE FROM auto_trade_positions WHERE id=?", (pos["id"],)).rowcount
+      if deleted:
+       conn.execute("INSERT INTO auto_trade_events VALUES(?,?,?,?,?,?)",
+                    (str(uuid.uuid4()), "PAPER_EXIT", symbol, details, estimated_net, stamp()))
      if deleted:
-      auto_event("PAPER_EXIT",symbol,f"{reason}; fast_quote_monitor; simulated_spot_price={price:.8f}; estimated_net_pnl={estimated_net:.6f}; estimated_cost={estimated_cost:.6f}",pnl)
-      closed+=1
+      closed += 1
      continue
     entry=float(pos["entry_price"]); old_stop=float(pos["stop_price"])
     if (pos["side"]=="BUY" and old_stop<entry) or (pos["side"]=="SELL" and old_stop>entry):
