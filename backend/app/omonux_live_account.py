@@ -248,6 +248,19 @@ async def alpaca_paper_bracket(order: AlpacaPaperBracket):
     }
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            # Validate the ticker with Alpaca before submitting. This turns
+            # common typos (for example, SYP instead of SPY) into a clear
+            # field error instead of an opaque broker 422.
+            asset_response = await client.get(
+                f"https://paper-api.alpaca.markets/v2/assets/{order.symbol}",
+                headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
+            )
+            if asset_response.status_code == 404:
+                raise HTTPException(422, f"Alpaca does not recognize the stock symbol {order.symbol}. Check the ticker (for example, SPY).")
+            asset_response.raise_for_status()
+            asset = asset_response.json()
+            if asset.get("class") != "us_equity" or asset.get("status") != "active" or asset.get("tradable") is not True:
+                raise HTTPException(422, f"{order.symbol} is not an active, tradable U.S. stock in this Alpaca Paper account.")
             response = await client.post(
                 "https://paper-api.alpaca.markets/v2/orders",
                 headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
@@ -255,9 +268,18 @@ async def alpaca_paper_bracket(order: AlpacaPaperBracket):
             )
         response.raise_for_status()
         accepted = response.json()
+    except HTTPException:
+        raise
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        raise HTTPException(502, f"Alpaca paper order returned HTTP {status}. Check paper order history before retrying.") from exc
+        if status in (400, 422):
+            try:
+                detail = exc.response.json().get("message")
+            except (ValueError, TypeError, AttributeError):
+                detail = None
+            reason = str(detail).strip()[:240] if detail else "The ticker, price levels, account permissions, or order parameters were rejected."
+            raise HTTPException(422, f"Alpaca rejected this Paper order: {reason} Check the order history before retrying.") from exc
+        raise HTTPException(502, f"Alpaca Paper returned HTTP {status}. Check Paper order history before retrying.") from exc
     except (httpx.RequestError, ValueError) as exc:
         raise HTTPException(502, "Paper order outcome is unknown. Check Alpaca using the client order ID before retrying.") from exc
     if not isinstance(accepted, dict) or not accepted.get("id"):

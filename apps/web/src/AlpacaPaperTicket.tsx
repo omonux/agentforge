@@ -320,10 +320,12 @@ export default function AlpacaPaperTicket() {
     </section>
     <details className="alpaca-ticket">
       <summary>Manual paper order</summary>
-      <p>Manual paper orders are also limited to $5 planned stop risk. Gaps or slippage can make the actual loss larger.</p>
+      <p>Manual paper orders are also limited to $5 planned stop risk. Choose a listed symbol and use a realistic limit price; a limit far from the market may remain unfilled. Gaps or slippage can make the actual loss larger.</p>
     <form className="backtestform" onSubmit={submit}>
       <fieldset disabled={busy}>
-        <label>Stock symbol<input name="symbol" maxLength={10} required placeholder="e.g. SPY"/></label>
+        <label>Stock symbol<select name="symbol" defaultValue="SPY" required>
+          {(universe?.symbols?.length ? universe.symbols : ["SPY"]).map(symbol => <option key={symbol} value={symbol}>{symbol}</option>)}
+        </select></label>
         <label>Whole shares (planned stop risk ≤ $5)<input name="quantity" type="number" min="1" max="100" step="1" defaultValue="1" required/></label>
         <label>Entry limit (USD)<input name="entry_limit" type="number" min="0.01" max="9999999.99" step="0.01" required/></label>
         <label>Stop loss (USD)<input name="stop_loss" type="number" min="0.01" max="9999999.99" step="0.01" required/></label>
