@@ -14,6 +14,13 @@ def test_forex_evidence_never_claims_binance_or_centralized_volume():
     assert "MT5" in evidence["data_source"]
     assert any("not centralized" in x for x in evidence["limitations"])
 
+def test_stock_evidence_identifies_alpaca_iex_and_feed_limits():
+    evidence = _market_evidence("SPY", "5Min", candles(),
+                                {"side": "BUY"}, market_type="stock")
+    assert evidence["market_type"] == "stock"
+    assert evidence["data_source"] == "Alpaca IEX completed stock candles"
+    assert any("limited US equity feed" in item for item in evidence["limitations"])
+
 def test_crypto_evidence_keeps_existing_default():
     evidence = _market_evidence("BTCUSDT", "30m", candles(), {"side": "BUY"})
     assert evidence["market_type"] == "crypto"

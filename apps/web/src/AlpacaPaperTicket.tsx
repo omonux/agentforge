@@ -41,6 +41,7 @@ type UniverseSnapshot = {
   symbols?: string[];
   ranked_candidates: UniverseRow[];
   rows: UniverseRow[];
+  council?: {supporting_votes?:number; completed_agents?:number; errors?:string[]; agents?: {id:string;name:string;stance:string;status:string;reason:string;evidence?:string[]}[]};
 };
 
 export default function AlpacaPaperTicket() {
@@ -222,7 +223,7 @@ export default function AlpacaPaperTicket() {
   const pct = (value: number | null | undefined) => value == null || !Number.isFinite(value)
     ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
   const events = auto?.activity ?? [];
-  return <section className="panel alpaca-workspace" aria-labelledby="alpaca-title">
+  return <section id="alpaca-paper-workspace" className="panel alpaca-workspace" aria-labelledby="alpaca-title">
     <header className="alpaca-header">
       <div><span className="alpaca-mode">Alpaca Paper</span><h3 id="alpaca-title">Stock trading workspace</h3>
       <p>Monitor simulated orders, account values, and your AI’s decisions.</p></div>
@@ -235,7 +236,7 @@ export default function AlpacaPaperTicket() {
         <div key={label}><dt>{label}</dt><dd>{figures[label] ?? "Refresh to load"}</dd></div>)}
     </dl>
     <div className="alpaca-engine">
-      <div><h4>Automatic paper trading</h4><p>{universe?.universe_size || 110} US stocks and ETFs · 5-minute scans · One share and one AI entry per day. Rules rank recent momentum, volume, and room to resistance; the AI reviews up to five candidates. A paper bracket uses a $5 maximum planned risk. If resistance is reached before the target fills, the exit manager raises the broker stop to 1% below resistance. Gaps can cause larger losses. Scores rank setups; they do not predict profit.</p></div>
+      <div><h4>Automatic paper trading</h4><p>{universe?.universe_size || 110} US stocks and ETFs · 5-minute scans · One share and one AI entry per day. Rules rank recent momentum, volume, and room to resistance; the 12-agent council reviews the top candidate with completed IEX candles on 5-minute, 15-minute and 1-hour timeframes. A paper bracket uses a $5 maximum planned risk. If resistance is reached before the target fills, the exit manager raises the broker stop to 1% below resistance. Gaps can cause larger losses. Scores rank setups; they do not predict profit.</p></div>
       <button className="alpaca-switch" data-state={auto ? (auto.enabled ? "on" : "off") : "unknown"}
         type="button" role="switch" aria-label="Automatic Alpaca paper trading"
         aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
@@ -244,7 +245,7 @@ export default function AlpacaPaperTicket() {
       </button>
       <p className="alpaca-status" role="status">{autoError || auto?.message || "Loading automation status…"}</p>
     </div>
-    <section className="ai-universe" aria-labelledby="ai-universe-title" aria-live="polite">
+    <section id="alpaca-stock-scanner" className="ai-universe" aria-labelledby="ai-universe-title" aria-live="polite">
       <div className="ai-performance-head">
         <div><span>LIVE MARKET RESEARCH · PAPER EXECUTION ONLY</span><h4 id="ai-universe-title">Multi-stock scanner</h4></div>
         <button className="secondary" type="button" disabled={universeRefreshing} onClick={() => void refreshUniverse()}>
@@ -259,6 +260,7 @@ export default function AlpacaPaperTicket() {
       </div>
       <p role="status">{universeError || universe?.message || "Waiting for the next market-hours scan."}{universe?.scanned_at ? ` Last scan: ${new Date(universe.scanned_at).toLocaleString()}.` : ""}</p>
       {universe?.ai_reason && <p className="ai-universe-reason"><b>AI explanation:</b> {universe.ai_reason}</p>}
+      {universe?.council?.agents?.length ? <details className="alpaca-council-review"><summary>View the 12-agent stock review · {universe.council.supporting_votes ?? 0}/12 BUY · {universe.council.completed_agents ?? 0}/12 completed</summary><div className="alpaca-council-votes">{universe.council.agents.map((agent:any)=><article key={agent.id}><div><b>{agent.name}</b><span data-vote={agent.stance}>{agent.status === "failed" ? "FAILED" : agent.stance}</span></div><p>{agent.reason}</p>{agent.evidence?.length ? <small>{agent.evidence.join(" · ")}</small> : null}</article>)}</div>{universe.council.errors?.length ? <p>Unavailable agents: {universe.council.errors.join("; ")}</p> : null}</details> : null}
       <h5>Top ranked setups</h5>
       {universe?.ranked_candidates?.length ? <div className="ai-universe-table-wrap"><table className="ai-universe-table">
         <thead><tr><th>Rank</th><th>Symbol</th><th>Score</th><th>5-bar</th><th>15-bar</th><th>Vol.</th><th>Resistance</th></tr></thead>
@@ -304,7 +306,8 @@ export default function AlpacaPaperTicket() {
       <h4 id="alpaca-history-title">AI decision history</h4>
       <p>Scan results, BUY or WAIT explanations, and planned exits. Confirm fills and executed exits in Alpaca Paper Orders.</p>
       {events.length ? <ol>{events.map(event => {
-        const kind = event.message.startsWith("AI assessment: BUY") ? "BUY"
+        const kind = event.message.includes("12-agent council:") ? "Council"
+          : event.message.startsWith("AI assessment: BUY") ? "BUY"
           : event.message.includes("WAIT") ? "WAIT"
           : event.message.startsWith("Alpaca Paper acknowledged") ? "Acknowledged"
           : event.message.startsWith("Paper bracket planned") ? "Order plan" : "Scan";

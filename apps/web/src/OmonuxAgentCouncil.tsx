@@ -21,7 +21,7 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
   finally{B(false);}
  }
  const council=result?.council, counts=council?.vote_counts;
- return <section className="panel omx-council">
+ return <section id="omx-agent-council" className="panel omx-council">
   <div className="portfoliohead"><div><h3><Users size={17}/> Twelve-agent trading council</h3><small>12 specialist reviews · deterministic signal gate · guarded Spot review</small></div><span className="status">AI COUNCIL</span></div>
   <div className="omx-auto-warning"><ShieldCheck size={16}/> The agents analyze the setup and produce a decision packet. A passing result can proceed to manual Spot order review; the agents cannot submit live orders. Missing votes or any critical veto blocks it.</div>
   <form className="backtestform" onSubmit={scan}>

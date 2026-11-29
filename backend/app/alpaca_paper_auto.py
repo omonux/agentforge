@@ -11,7 +11,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .main import ask, db
+from .main import current_ai_config, db, trading_safety_status
+from .omonux_council import run_council
+from .omonux_engine import build_signal
 from .omonux_integrations import read_secret
 from .omonux_live_account import (
     MAX_PAPER_PLANNED_RISK_USD,
@@ -121,9 +123,28 @@ class Settings(BaseModel):
 
 
 @router.put("")
-def configure(settings: Settings):
+async def configure(settings: Settings):
     if settings.enabled and not all(read_secret(f"alpaca_paper_api_{key}") for key in ("key", "secret")):
         raise HTTPException(409, "Connect Alpaca Paper first.")
+    if settings.enabled:
+        ai_base, ai_key, ai_model = await run_in_threadpool(current_ai_config)
+        if not all((ai_base, ai_key, ai_model)):
+            raise HTTPException(409, "Configure the shared AI provider key, base URL, and model before enabling the Alpaca Paper council.")
+    if settings.enabled and trading_safety_status().get("emergency_stopped"):
+        raise HTTPException(423, "The shared trading emergency stop is active. Review it and reset it before enabling paper automation.")
+    if settings.enabled:
+        try:
+            headers = await run_in_threadpool(_headers)
+            async with httpx.AsyncClient(timeout=10, headers=headers, follow_redirects=False) as client:
+                response = await client.get(PAPER + "/v2/account")
+                response.raise_for_status()
+                account = response.json()
+            if account.get("status") != "ACTIVE" or account.get("trading_blocked") is not False or account.get("account_blocked") is not False:
+                raise HTTPException(409, "Alpaca Paper account is not active or is blocked from trading.")
+        except HTTPException:
+            raise
+        except (httpx.HTTPStatusError, httpx.RequestError, ValueError) as exc:
+            raise HTTPException(409, "Could not verify the Alpaca Paper account. Check that these are Paper API credentials.") from exc
     with db() as conn:
         _ensure(conn)
         conn.execute("UPDATE alpaca_paper_auto SET enabled=?,message=? WHERE id=1",
@@ -339,6 +360,10 @@ async def _scan():
     day = local_now.date().isoformat()
     if not state["enabled"] or state["last_day"] == day:
         return
+    safety = await run_in_threadpool(trading_safety_status)
+    if safety.get("emergency_stopped"):
+        await run_in_threadpool(_record, "Emergency stop is active. Alpaca Paper entries are paused; broker-side exits remain in place.")
+        return
     headers = await run_in_threadpool(_headers)
     if not all(headers.values()):
         await run_in_threadpool(_record, "Alpaca Paper credentials are missing.")
@@ -411,45 +436,104 @@ async def _scan():
         await run_in_threadpool(_record, f"Scanned {len(rows)} symbols; no setup passed the entry rules. No order was sent.")
         return
 
-    selected_pool = ranked[:5]
-    evidence = [{"symbol": symbol, "price": float(order_inputs[symbol]["entry"]),
-                 "change_5_bars_pct": round(order_inputs[symbol]["change5"], 3),
-                 "change_15_bars_pct": round(order_inputs[symbol]["change15"], 3),
-                 "volume_ratio": round(order_inputs[symbol]["volume_ratio"], 2),
-                 "resistance": float(order_inputs[symbol]["resistance"]),
-                 "planned_stop_risk_usd": float(order_inputs[symbol]["risk"]),
-                 "rank_score": round(order_inputs[symbol]["score"], 1)} for symbol in selected_pool]
-    await run_in_threadpool(_record, f"Scanned {len(rows)} symbols. AI reviewing the top {len(evidence)} eligible paper setups.")
-    raw = await ask("research", "Choose at most one simulated long setup from these ranked US equity candidates. "
-                    f"Completed 5-minute IEX evidence: {json.dumps(evidence)}. "
-                    'Return JSON only: {"decision":"BUY or WAIT","symbol":"one listed symbol or empty","reason":"one evidence-based sentence"}. '
-                    "Use only supplied evidence. Prefer WAIT when evidence is mixed or weak. A rank score is not a profit probability; never claim a gain is certain.")
+    symbol = ranked[0]
+    await run_in_threadpool(_record, f"Scanned {len(rows)} stocks. Twelve-agent council reviewing the top-ranked paper candidate: {symbol}.")
     try:
-        assessment = json.loads(raw)
-        decision = assessment["decision"]
-        symbol = str(assessment.get("symbol", "")).upper()
-        reason = assessment["reason"]
-        if decision not in ("BUY", "WAIT") or not isinstance(reason, str) or not reason.strip():
-            raise ValueError("Invalid assessment")
-    except (ValueError, TypeError, KeyError):
-        snapshot.update({"status": "ai_invalid", "message": "The AI returned an invalid selection; no order was sent."})
+        now = datetime.now(timezone.utc)
+        end = now - timedelta(minutes=1)
+        start = now - timedelta(days=14)
+
+        async def fetch_interval(client, interval: str, duration: timedelta, freshness: timedelta, limit: int):
+            response = await client.get("https://data.alpaca.markets/v2/stocks/bars", headers=headers, params={
+                "symbols": symbol, "timeframe": interval, "feed": "iex",
+                "start": start.isoformat(), "end": end.isoformat(), "limit": limit,
+            })
+            response.raise_for_status()
+            payload = response.json()
+            raw_bars = payload.get("bars", {}).get(symbol, []) if isinstance(payload, dict) else []
+            normalized = []
+            for bar in raw_bars if isinstance(raw_bars, list) else []:
+                try:
+                    opened = datetime.fromisoformat(str(bar["t"]).replace("Z", "+00:00"))
+                    if opened.tzinfo is None:
+                        opened = opened.replace(tzinfo=timezone.utc)
+                    if opened + duration > now:
+                        continue
+                    normalized.append({
+                        "time": int(opened.timestamp() * 1000), "open": float(bar["o"]),
+                        "high": float(bar["h"]), "low": float(bar["l"]),
+                        "close": float(bar["c"]), "volume": float(bar.get("v", 0)),
+                        "_opened": opened,
+                    })
+                except (KeyError, TypeError, ValueError):
+                    continue
+            normalized.sort(key=lambda candle: candle["time"])
+            if not normalized or now - normalized[-1]["_opened"] > freshness:
+                raise ValueError(f"Alpaca {interval} candles are stale or unavailable.")
+            return normalized[-limit:]
+
+        async with httpx.AsyncClient(timeout=12, follow_redirects=False) as client:
+            primary, fifteen, hourly = await asyncio.gather(
+                fetch_interval(client, "5Min", timedelta(minutes=5), timedelta(minutes=15), 1000),
+                fetch_interval(client, "15Min", timedelta(minutes=15), timedelta(minutes=35), 300),
+                fetch_interval(client, "1Hour", timedelta(hours=1), timedelta(hours=2), 150),
+            )
+        def council_bars(bars):
+            return [{key: value for key, value in bar.items() if key != "_opened"} for bar in bars]
+
+        candles = council_bars(primary)
+        signal = build_signal(symbol, candles)
+        signal.update({"source": "Alpaca IEX completed candles", "timeframe": "5Min"})
+        if signal.get("side") != "BUY":
+            snapshot.update({"status": "council_skipped", "ai_decision": "WAIT", "selected_symbol": symbol,
+                             "message": f"Top-ranked candidate {symbol} did not pass the independent BUY signal. No order was made."})
+            await run_in_threadpool(_store_scan, snapshot)
+            await run_in_threadpool(_record, snapshot["message"])
+            return
+        ai_base, ai_key, ai_model = await run_in_threadpool(current_ai_config)
+        council = await run_council(
+            symbol=symbol, timeframe="5Min", candles=candles, signal=signal,
+            base_url=ai_base, api_key=ai_key, model=ai_model,
+            multi_timeframe_candles={"15Min": council_bars(fifteen), "1Hour": council_bars(hourly)},
+            market_type="stock",
+        )
+        council_summary = {key: council.get(key) for key in (
+            "approved", "decision", "supporting_votes", "vote_counts", "completed_agents",
+            "vetoes", "average_buy_confidence", "agents", "errors", "evidence_timestamp_ms",
+        )}
+        approved = bool(council.get("approved")) and not council.get("vetoes")
+        reason = (f"12-agent council: {council.get('supporting_votes', 0)}/12 BUY votes; "
+                  f"{council.get('completed_agents', 0)}/12 agents completed; "
+                  f"{len(council.get('vetoes') or [])} vetoes. "
+                  + ("Paper risk checks still apply." if approved else "Consensus failed; no order will be sent."))
+        snapshot.update({"status": "council_approved" if approved else "council_rejected",
+                         "ai_decision": "BUY" if approved else "WAIT", "selected_symbol": symbol if approved else None,
+                         "council": council_summary, "ai_reason": reason,
+                         "message": f"{symbol}: {reason}"})
+    except Exception as exc:
+        snapshot.update({"status": "council_unavailable", "ai_decision": "WAIT", "selected_symbol": None,
+                         "council_error": str(exc)[:300],
+                         "message": f"Twelve-agent stock review unavailable ({type(exc).__name__}); no order was sent."})
         await run_in_threadpool(_store_scan, snapshot)
         await run_in_threadpool(_record, snapshot["message"])
         return
-    if decision == "BUY" and symbol not in selected_pool:
-        snapshot.update({"status": "ai_invalid_symbol", "ai_decision": "WAIT",
-                         "message": "AI selection was outside the reviewed candidates; no order was sent."})
-        await run_in_threadpool(_store_scan, snapshot)
-        await run_in_threadpool(_record, snapshot["message"])
-        return
-    snapshot.update({"status": "ai_reviewed", "ai_decision": decision,
-                     "selected_symbol": symbol if symbol in order_inputs else None,
-                     "ai_reason": reason.strip()[:350],
-                     "message": f"AI assessment: {decision}" + (f" {symbol}" if symbol in order_inputs else "") + f". {reason.strip()[:300]}"})
     await run_in_threadpool(_store_scan, snapshot)
     await run_in_threadpool(_record, snapshot["message"])
-    if decision != "BUY":
+    if not approved:
         return
+    safety = await run_in_threadpool(trading_safety_status)
+    if safety.get("emergency_stopped"):
+        await run_in_threadpool(_record, "Emergency stop engaged during council review. No Alpaca Paper entry was submitted.")
+        return
+    fresh_bars = [{"t": datetime.fromtimestamp(bar["time"] / 1000, timezone.utc).isoformat(),
+                   "c": bar["close"], "h": bar["high"], "v": bar["volume"]} for bar in candles]
+    fresh_row, fresh_setup = _evaluate_symbol(symbol, fresh_bars, datetime.now(timezone.utc))
+    if fresh_setup is None or fresh_row.get("status") != "eligible":
+        snapshot.update({"status": "freshness_rejected", "message": f"{symbol} no longer passes the fresh entry filters; no order was sent."})
+        await run_in_threadpool(_store_scan, snapshot)
+        await run_in_threadpool(_record, snapshot["message"])
+        return
+    order_inputs[symbol] = fresh_setup
     entry, stop, target, planned_risk = (order_inputs[symbol]["entry"], order_inputs[symbol]["stop"],
                                          order_inputs[symbol]["target"], order_inputs[symbol]["risk"])
     reference = AUTO_ORDER_PREFIX + uuid.uuid5(uuid.NAMESPACE_URL, f"agentforge/alpaca/{day}/{symbol}").hex
