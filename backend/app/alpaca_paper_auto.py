@@ -1,5 +1,6 @@
 """Opt-in Alpaca Paper stock automation with a durable daily order claim."""
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 import uuid
@@ -24,6 +25,9 @@ def _ensure(conn):
         id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
         last_day TEXT, message TEXT NOT NULL DEFAULT 'Waiting for activation'
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS alpaca_paper_activity (
+        id TEXT PRIMARY KEY, created TEXT NOT NULL, message TEXT NOT NULL
+    )""")
     conn.execute("INSERT INTO alpaca_paper_auto(id) VALUES(1) ON CONFLICT(id) DO NOTHING")
 
 
@@ -31,7 +35,11 @@ def _ensure(conn):
 def status():
     with db() as conn:
         _ensure(conn)
-        return dict(conn.execute("SELECT enabled,last_day,message FROM alpaca_paper_auto WHERE id=1").fetchone())
+        snapshot = dict(conn.execute("SELECT enabled,last_day,message FROM alpaca_paper_auto WHERE id=1").fetchone())
+        snapshot["activity"] = [dict(row) for row in conn.execute(
+            "SELECT id,created,message FROM alpaca_paper_activity ORDER BY created DESC LIMIT 20"
+        ).fetchall()]
+        return snapshot
 
 
 class Settings(BaseModel):
@@ -49,9 +57,20 @@ def configure(settings: Settings):
     return status()
 
 
+def _activity(conn, message):
+    now = datetime.now(timezone.utc)
+    conn.execute("INSERT INTO alpaca_paper_activity VALUES(?,?,?)",
+                 (uuid.uuid4().hex, now.isoformat(), message[:800]))
+    conn.execute("DELETE FROM alpaca_paper_activity WHERE created < ?",
+                 ((now - timedelta(days=7)).isoformat(),))
+
+
 def _record(message):
     with db() as conn:
-        conn.execute("UPDATE alpaca_paper_auto SET message=? WHERE id=1 AND enabled=1", (message,))
+        changed = conn.execute("UPDATE alpaca_paper_auto SET message=? WHERE id=1 AND enabled=1",
+                               (message,)).rowcount
+        if changed:
+            _activity(conn, message)
 
 
 def _claim(day, reference):
@@ -117,11 +136,22 @@ async def _scan():
     if entry <= sum(closes[-10:]) / 10 or closes[-1] <= closes[-5]:
         await run_in_threadpool(_record, "WAIT: the paper momentum filter did not pass.")
         return
-    vote = await ask("research", f"Assess this simulated long momentum setup for {SYMBOL}. "
-                     f"Completed 5-minute IEX closes in USD: {closes}. If evidence is mixed, reply WAIT. "
-                     "Reply with exactly BUY or WAIT. Use only supplied observations.")
-    if vote.strip().upper() != "BUY":
-        await run_in_threadpool(_record, "WAIT: the AI did not approve the paper setup.")
+    await run_in_threadpool(_record, f"{SYMBOL}: momentum passed. Asking the AI to assess completed 5-minute IEX candles.")
+    raw = await ask("research", f"Assess this simulated long momentum setup for {SYMBOL}. "
+                    f"Completed 5-minute IEX closes in USD: {closes}. "
+                    'Return one JSON object only: {"decision":"BUY or WAIT","reason":"one brief evidence-based sentence"}. '
+                    "Use WAIT when evidence is mixed. Use only supplied observations.")
+    try:
+        assessment = json.loads(raw)
+        decision = assessment["decision"]
+        reason = assessment["reason"]
+        if decision not in ("BUY", "WAIT") or not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Invalid assessment")
+    except (ValueError, TypeError, KeyError):
+        await run_in_threadpool(_record, "WAIT: the AI returned an invalid assessment.")
+        return
+    await run_in_threadpool(_record, f"AI assessment: {decision}. {reason.strip()[:350]}")
+    if decision != "BUY":
         return
     reference = "af-paper-" + uuid.uuid5(uuid.NAMESPACE_URL, f"agentforge/alpaca/{day}").hex
     order = AlpacaPaperBracket(symbol=SYMBOL, quantity=1, entry_limit=entry,
@@ -130,6 +160,8 @@ async def _scan():
                               client_order_id=reference)
     if not await run_in_threadpool(_claim, day, reference):
         return
+    await run_in_threadpool(_record, f"Paper bracket planned for {SYMBOL}: 1 share, entry limit ${order.entry_limit}, "
+                            f"stop loss ${order.stop_loss}, take profit ${order.take_profit}. Reference: {reference}")
     try:
         result = await alpaca_paper_bracket(order)
         message = f"Alpaca Paper acknowledged {SYMBOL}: {result['status']}. Reference: {reference}"

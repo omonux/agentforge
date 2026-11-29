@@ -7,7 +7,7 @@ export default function AlpacaPaperTicket() {
   const [result, setResult] = useState("");
   const [reference, setReference] = useState("");
 
-  const [auto, setAuto] = useState<{enabled: number; message: string}>();
+  const [auto, setAuto] = useState<{enabled: number; message: string; activity?: {id: string; created: string; message: string}[]}>();
   const [autoError, setAutoError] = useState("");
   const [changing, setChanging] = useState(false);
   const autoPath = API + "/api/v1/trading/alpaca-paper-auto";
@@ -131,6 +131,14 @@ export default function AlpacaPaperTicket() {
       {changing ? "Updating…" : !auto ? "Checking…" : auto.enabled ? "ON · Enabled" : "OFF · Disabled"}
     </button>
     <p role="status">{autoError || auto?.message || "Loading automation status…"}</p>
+    <details open>
+      <summary>AI decision history</summary>
+      <p>See what the stock scanner checked, the AI's BUY or WAIT explanation, and any paper order acknowledgement. This AI does not produce a numeric confidence score.</p>
+      <p>Entry acknowledgement records Alpaca's response. Check Alpaca Paper Orders for fills and stop-loss or take-profit execution.</p>
+      {auto?.activity?.length ? <ol>{auto.activity.map(event =>
+        <li key={event.id}><time dateTime={event.created}>{new Date(event.created).toLocaleString()}</time> · {event.message}</li>
+      )}</ol> : <p>New scans will appear here after automation runs.</p>}
+    </details>
     <p>Send a simulated buy limit order with a stop loss and take profit. Check fills and exit orders in your Alpaca Paper dashboard.</p>
     <form className="backtestform" onSubmit={submit}>
       <fieldset disabled={busy}>
