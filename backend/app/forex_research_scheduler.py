@@ -26,12 +26,32 @@ async def run_cycle():
             STATUS["last_results"][pair] = {"result": "scanning", "execution": "no_order_placed"}
             try:
                 result = await asyncio.wait_for(forex_research(pair, timeframe="M30", hours=168), timeout=90)
+                council = result.get("council") if isinstance(result.get("council"), dict) else {}
+                agents = council.get("agents") if isinstance(council.get("agents"), list) else []
+                risk = result.get("risk_warning") if isinstance(result.get("risk_warning"), dict) else {}
+                plan = result.get("trade_plan") if isinstance(result.get("trade_plan"), dict) else {}
                 STATUS["last_results"][pair] = {
                     "checked_at": datetime.now(timezone.utc).isoformat(),
                     "result": "research_completed",
                     "execution": "no_order_placed",
                     "signal": str(result.get("signal", {}).get("side", "UNVERIFIED"))
                         if isinstance(result.get("signal"), dict) else "UNVERIFIED",
+                    "council_decision": str(council.get("decision", result.get("decision", "NO_TRADE")))[:80],
+                    "supporting_votes": council.get("supporting_votes"),
+                    "completed_agents": council.get("completed_agents", len(agents)),
+                    "agent_reviews": [{
+                        "id": str(a.get("id", "agent"))[:80],
+                        "name": str(a.get("name", a.get("id", "Agent")))[:80],
+                        "stance": str(a.get("stance", "HOLD"))[:24],
+                        "status": str(a.get("status", "unknown"))[:24],
+                        "veto": a.get("veto") is True,
+                        "reason": str(a.get("reason", "No explanation returned"))[:500],
+                    } for a in agents if isinstance(a, dict)][:12],
+                    "risk_level": str(risk.get("risk_level", "UNVERIFIED"))[:32],
+                    "risk_reasons": [str(reason)[:300] for reason in risk.get("reasons", [])[:8]
+                                     if isinstance(reason, str)],
+                    "trade_review": str(plan.get("decision", result.get("decision", "NO_TRADE")))[:80],
+                    "order_submitted": False,
                 }
             except asyncio.CancelledError:
                 raise

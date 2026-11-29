@@ -93,6 +93,27 @@ def _feed_configured() -> bool:
     return bool(os.getenv("TICKERALL_API_KEY"))
 
 
+def _tickerall_http_error(exc: BaseException, operation: str) -> str:
+    """Return useful upstream diagnostics without exposing URLs, keys, or bodies."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        code = response.status_code
+        if code in (401, 403):
+            return f"TickerAll rejected the API key or its {operation} permission (HTTP {code}). Check the key and account access in TickerAll."
+        if code == 409:
+            return "TickerAll reports the MT5 session is not ready (HTTP 409). Reconnect the demo account in TickerAll and retry."
+        if code == 429:
+            retry = response.headers.get("Retry-After")
+            suffix = f" Retry after {retry} seconds." if retry and retry.isdigit() else " Wait for the provider cooldown before retrying."
+            return "TickerAll rate limit is active (HTTP 429)." + suffix
+        if code >= 500:
+            return f"TickerAll is temporarily unavailable for {operation} (HTTP {code}). Retry after the provider recovers."
+        return f"TickerAll rejected the {operation} request (HTTP {code}); check the request and account setup."
+    if isinstance(exc, httpx.TimeoutException):
+        return f"TickerAll timed out while {operation}. The request may be delayed; retry after a short pause."
+    return f"Could not reach TickerAll while {operation}. Check the service connection and retry."
+
+
 async def _tickerall_get(path: str, params: dict | None = None):
     token = os.getenv("TICKERALL_API_KEY", "")
     if not token:
@@ -102,9 +123,13 @@ async def _tickerall_get(path: str, params: dict | None = None):
                                     params=params,
                                     headers={"Authorization": "Bearer " + token})
         if response.status_code in (401, 403):
-            raise ValueError("TickerAll authentication or read-only permission failed")
-        if response.status_code in (409, 429):
-            raise ValueError("TickerAll session is cold or rate-limited; wait or reconnect from TickerAll dashboard")
+            raise ValueError(f"TickerAll rejected the API key or read permission (HTTP {response.status_code})")
+        if response.status_code == 409:
+            raise ValueError("TickerAll reports the MT5 session is not ready (HTTP 409); reconnect the demo account and retry")
+        if response.status_code == 429:
+            retry = response.headers.get("Retry-After")
+            suffix = f" Retry after {retry} seconds." if retry and retry.isdigit() else " Wait for the provider cooldown before retrying."
+            raise ValueError("TickerAll rate limit is active (HTTP 429)." + suffix)
         response.raise_for_status()
         return response.json()
 
@@ -145,7 +170,7 @@ async def forex_accounts():
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     except httpx.HTTPError as exc:
-        raise HTTPException(503, "TickerAll connection unavailable; no trading permitted") from exc
+        raise HTTPException(503, _tickerall_http_error(exc, "reading the account list")) from exc
 
 
 @router.get("/account")
@@ -174,7 +199,7 @@ async def forex_account(account_id: str | None = None):
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     except httpx.HTTPError as exc:
-        raise HTTPException(503, "TickerAll account unavailable") from exc
+        raise HTTPException(503, _tickerall_http_error(exc, "reading the MT5 account")) from exc
 
 
 def _safe_position_number(value):
@@ -273,7 +298,11 @@ async def forex_open_positions():
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except (httpx.HTTPError, TypeError, AttributeError) as exc:
-        raise HTTPException(503, "MT5 positions unavailable; cannot establish flat account") from exc
+        if isinstance(exc, httpx.HTTPError):
+            detail = _tickerall_http_error(exc, "reading MT5 positions")
+        else:
+            detail = "TickerAll returned an invalid MT5 positions response; no order is permitted."
+        raise HTTPException(503, detail) from exc
 
 
 class DemoStopUpdate(BaseModel):
@@ -336,7 +365,7 @@ async def protect_existing_demo_position(request: DemoStopUpdate):
     except BrokerUnavailable as exc:
         raise HTTPException(503,"Broker modification unavailable or uncertain. Inspect MT5 before retrying.") from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(503,"Broker request failed or timed out. Inspect MT5 before retrying.") from exc
+        raise HTTPException(503,_tickerall_http_error(exc, "updating the demo position")) from exc
 
 
 @router.post("/positions/auto-protect")
@@ -656,7 +685,7 @@ async def forex_candles(symbol: str, timeframe: str = "M30", hours: int = 72):
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     except httpx.HTTPError as exc:
-        raise HTTPException(503, "TickerAll candles unavailable; research blocked") from exc
+        raise HTTPException(503, _tickerall_http_error(exc, "reading Forex candles")) from exc
 
 
 @router.get("/research/{symbol}")

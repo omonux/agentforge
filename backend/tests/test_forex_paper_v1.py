@@ -90,5 +90,40 @@ def test_tickerall_rejects_cold_session(monkeypatch):
         return httpx.Response(409,request=httpx.Request("GET",url))
     monkeypatch.setenv("TICKERALL_API_KEY","test-token")
     monkeypatch.setattr(httpx.AsyncClient,"get",fake_get)
-    with pytest.raises(ValueError,match="cold"):
+    with pytest.raises(ValueError,match="not ready"):
         asyncio.run(_tickerall_get("/v1/accounts"))
+
+
+@pytest.mark.parametrize(("status", "headers", "expected"), [
+    (429, {}, "rate limit is active"),
+    (502, {}, "temporarily unavailable"),
+    (401, {}, "rejected the API key"),
+])
+def test_tickerall_errors_explain_recovery_without_response_body(monkeypatch, status, headers, expected):
+    import asyncio
+    import httpx
+    from app.omonux_forex import _tickerall_get
+
+    async def fake_get(self, url, params=None, headers=None):
+        return httpx.Response(status, headers=headers, text="private broker response", request=httpx.Request("GET", url))
+
+    monkeypatch.setenv("TICKERALL_API_KEY", "test-token")
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    if status in (401, 429):
+        with pytest.raises(ValueError, match=expected):
+            asyncio.run(_tickerall_get("/v1/accounts"))
+    else:
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(_tickerall_get("/v1/accounts"))
+
+
+def test_tickerall_upstream_diagnostics_are_safe_and_actionable():
+    import httpx
+    from app.omonux_forex import _tickerall_http_error
+    request = httpx.Request("GET", "https://api.tickerall.com/private")
+    response = httpx.Response(429, headers={"Retry-After": "25"}, text="private broker response", request=request)
+    error = httpx.HTTPStatusError("upstream error", request=request, response=response)
+    detail = _tickerall_http_error(error, "reading Forex candles")
+    assert "HTTP 429" in detail
+    assert "25 seconds" in detail
+    assert "private broker response" not in detail
