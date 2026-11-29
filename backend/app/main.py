@@ -134,6 +134,8 @@ async def life(app):
  commerce_task=asyncio.create_task(commerce_discovery_scheduler())
  from .alpaca_paper_auto import scheduler as alpaca_scheduler
  alpaca_task=asyncio.create_task(alpaca_scheduler())
+ from .alpaca_paper_crypto_auto import scheduler as alpaca_crypto_scheduler
+ alpaca_crypto_task=asyncio.create_task(alpaca_crypto_scheduler())
  try:
   yield
  finally:
@@ -146,7 +148,8 @@ async def life(app):
   youtube_telegram_task.cancel()
   commerce_task.cancel()
   alpaca_task.cancel()
-  for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,youtube_telegram_task,commerce_task,alpaca_task):
+  alpaca_crypto_task.cancel()
+  for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,youtube_telegram_task,commerce_task,alpaca_task,alpaca_crypto_task):
    try: await task
    except asyncio.CancelledError: pass
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
@@ -1432,3 +1435,5 @@ app.include_router(neon_audit_router)
 
 from .alpaca_paper_auto import router as alpaca_auto_router
 app.include_router(alpaca_auto_router)
+from .alpaca_paper_crypto_auto import router as alpaca_crypto_auto_router
+app.include_router(alpaca_crypto_auto_router)
