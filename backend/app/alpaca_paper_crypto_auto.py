@@ -376,7 +376,10 @@ async def _scan():
             stop_response.raise_for_status(); stop_order = stop_response.json()
             verify = await client.get(PAPER + f"/v2/orders/{stop_order['id']}")
             verify.raise_for_status(); verified = verify.json()
-            if _d(verified.get("stop_price")) != stop or _d(verified.get("limit_price")) != limit_price:
+            if (verified.get("status") not in {"new", "accepted", "pending_new", "held"}
+                    or _d(verified.get("qty")) != filled_qty
+                    or _d(verified.get("stop_price")) != stop
+                    or _d(verified.get("limit_price")) != limit_price):
                 raise ValueError("Alpaca did not confirm the crypto stop-limit levels by read-back.")
             with db() as conn:
                 _ensure(conn)
@@ -438,7 +441,7 @@ async def _manage_exits():
                 quote_resp.raise_for_status(); quote = _d(quote_resp.json().get("trades",{}).get(position["symbol"],{}).get("p"))
                 if quote <= 0:
                     continue
-                stop_active = stop.get("status") in {"new", "accepted", "pending_new", "partially_filled", "held", "stopped"}
+                stop_active = stop.get("status") not in {"filled", "canceled", "rejected", "expired"}
                 target_hit = quote >= _d(position["target_price"])
                 if not target_hit and stop_active:
                     continue
