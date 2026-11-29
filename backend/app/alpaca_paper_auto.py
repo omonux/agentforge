@@ -185,7 +185,10 @@ async def performance():
         "closed_trades": closed_trades,
         "winning_trades": wins,
         "losing_trades": losses,
-        "latest_ai_action": state.get("message", "No AI activity recorded yet."),
+        "latest_ai_action": (
+            state.get("activity", [{}])[0].get("message")
+            if state.get("activity") else state.get("message", "No AI activity recorded yet.")
+        ),
         "notice": "AI-attributed orders placed after this tracker was added; P&L is before fees and may differ from final account results.",
     }
 
@@ -391,9 +394,13 @@ async def _manage_resistance_exit() -> bool:
                 await run_in_threadpool(_record_exit_activity,
                     f"{SYMBOL} reached resistance ${resistance}. Alpaca confirmed the protective stop was raised to ${trailing_stop}; it will trigger after a 1% pullback from resistance, subject to gaps/slippage.")
             return bool(active)
+    except httpx.TimeoutException:
+        await run_in_threadpool(_record_exit_activity,
+            "Alpaca connection timed out during the paper exit check. No stop update was confirmed. Verify Alpaca Paper Orders if an AI position is open.")
+        return False
     except (httpx.HTTPStatusError, httpx.RequestError, ValueError, TypeError, KeyError) as exc:
         await run_in_threadpool(_record_exit_activity,
-            f"AI exit check could not confirm broker state ({type(exc).__name__}). Existing broker stop and target orders remain in place; check Alpaca Paper Orders.")
+            f"AI exit check could not confirm broker state ({type(exc).__name__}). No stop update was confirmed. Verify Alpaca Paper Orders if an AI position is open.")
         return False
 
 
@@ -403,6 +410,8 @@ async def scheduler():
         try:
             check_again = await _manage_resistance_exit()
             await _scan()
+        except httpx.TimeoutException:
+            await run_in_threadpool(_record, "The market-data or AI signal check timed out. No order was submitted; retrying on the next scan.")
         except httpx.HTTPStatusError as exc:
             await run_in_threadpool(_record, f"Alpaca returned HTTP {exc.response.status_code}. Waiting for the next scan.")
         except Exception:
