@@ -38,3 +38,19 @@ def test_exchange_and_interval_validation_happens_before_network():
     with pytest.raises(ValueError, match="timeframe"):
         import asyncio
         asyncio.run(fetch_market_candles("bybit", "BTCUSDT", "2m"))
+
+
+def test_live_quote_uses_fresh_binance_snapshot_first(monkeypatch):
+    import asyncio
+    from app.omonux_exchange_market_data import fetch_live_quote
+
+    async def fresh(symbols):
+        assert symbols == ["BTCUSDT"]
+        return {"BTCUSDT": 67234.5}
+
+    monkeypatch.setattr("app.omonux_fast_monitor.fetch_fresh_prices", fresh)
+    quote = asyncio.run(fetch_live_quote("BTCUSDT"))
+    assert quote["price"] == 67234.5
+    assert quote["source"] == "Binance Spot"
+    assert quote["observed_at"]
+    assert "not an executable quote" in quote["notice"]
