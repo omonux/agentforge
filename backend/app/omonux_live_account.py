@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from .omonux_integrations import read_secret
 
@@ -177,8 +178,8 @@ async def alpaca_paper_account():
 
 
 async def _alpaca_account(mode: str, base_url: str):
-    api_key = read_secret(f"alpaca_{mode}_api_key")
-    api_secret = read_secret(f"alpaca_{mode}_api_secret")
+    api_key = await run_in_threadpool(read_secret, f"alpaca_{mode}_api_key")
+    api_secret = await run_in_threadpool(read_secret, f"alpaca_{mode}_api_secret")
     if not api_key or not api_secret:
         raise HTTPException(409, f"Save the Alpaca {mode} key ID and secret first.")
     try:
@@ -222,8 +223,8 @@ async def alpaca_paper_bracket(order: AlpacaPaperBracket):
     """Submit a long-only equity bracket using Alpaca paper credentials."""
     if not order.stop_loss < order.entry_limit < order.take_profit:
         raise HTTPException(422, "Set stop loss below the entry limit and take profit above it.")
-    api_key = read_secret("alpaca_paper_api_key")
-    api_secret = read_secret("alpaca_paper_api_secret")
+    api_key = await run_in_threadpool(read_secret, "alpaca_paper_api_key")
+    api_secret = await run_in_threadpool(read_secret, "alpaca_paper_api_secret")
     if not api_key or not api_secret:
         raise HTTPException(409, "Save the Alpaca paper key ID and secret first.")
     body = {
@@ -255,8 +256,8 @@ async def alpaca_paper_bracket(order: AlpacaPaperBracket):
 
 @router.get("/alpaca-paper/spy-price")
 async def alpaca_paper_spy_price():
-    key = read_secret("alpaca_paper_api_key")
-    secret = read_secret("alpaca_paper_api_secret")
+    key = await run_in_threadpool(read_secret, "alpaca_paper_api_key")
+    secret = await run_in_threadpool(read_secret, "alpaca_paper_api_secret")
     if not key or not secret:
         raise HTTPException(409, "Connect Alpaca Paper first.")
     try:
