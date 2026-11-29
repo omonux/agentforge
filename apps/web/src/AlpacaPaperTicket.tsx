@@ -44,6 +44,38 @@ export default function AlpacaPaperTicket() {
     }
   }
 
+  const [figures, setFigures] = useState<Record<string, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  async function refreshFigures() {
+    setRefreshing(true);
+    const base = API + "/api/v1/trading/live-account/";
+    async function read(path: string, method: "GET" | "POST") {
+      const res = await apiFetch(base + path, {method, signal: AbortSignal.timeout(15000)});
+      if (!res.ok) throw new Error("Unavailable");
+      return res.json();
+    }
+    const usd = (value: unknown) => value != null && Number.isFinite(Number(value))
+      ? Number(value).toLocaleString("en-US", {style: "currency", currency: "USD"}) : "Unavailable";
+    try {
+      const results = await Promise.allSettled([
+        read("alpaca-paper", "POST"), read("alpaca", "POST"), read("alpaca-paper/spy-price", "GET"),
+      ]);
+      const next: Record<string, string> = {};
+      for (const [index, label] of ["Paper account", "Live account"].entries()) {
+        const result = results[index];
+        next[label] = result.status === "fulfilled"
+          ? `Cash ${usd(result.value.cash)} · Equity ${usd(result.value.equity)}` : "Unavailable · check Alpaca credentials";
+      }
+      const quote = results[2];
+      next["SPY · latest IEX trade"] = quote.status === "fulfilled"
+        ? `${usd(quote.value.price)} · ${new Date(quote.value.timestamp).toLocaleString()}`
+        : "Price unavailable";
+      setFigures(next);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current) return;
@@ -84,10 +116,19 @@ export default function AlpacaPaperTicket() {
 
   return <section className="panel backtestpanel">
     <h3>Alpaca Paper stock order</h3>
+    <h4>Alpaca balances and stock price</h4>
+    <button className="secondary" type="button" disabled={refreshing} onClick={() => void refreshFigures()}>
+      {refreshing ? "Refreshing…" : "Refresh balances and price"}
+    </button>
+    <dl aria-live="polite">{Object.entries(figures).map(([label, value]) =>
+      <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     <h4>Automatic paper trading</h4>
     <p>Scans SPY during US market hours. The AI can approve one simulated share per market day with stop loss and take profit.</p>
-    <button className="secondary" type="button" disabled={!auto || changing} onClick={() => void setEnabled(!auto?.enabled)}>
-      {auto?.enabled ? "Pause automatic paper trading" : "Enable automatic paper trading"}
+    <button className="secondary" type="button" role="switch" aria-label="Automatic Alpaca paper trading"
+      aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
+      style={{background: auto ? (auto.enabled ? "#14643c" : "#8b2532") : undefined, color: "#fff"}}
+      onClick={() => void setEnabled(!auto?.enabled)}>
+      {changing ? "Updating…" : !auto ? "Checking…" : auto.enabled ? "ON · Enabled" : "OFF · Disabled"}
     </button>
     <p role="status">{autoError || auto?.message || "Loading automation status…"}</p>
     <p>Send a simulated buy limit order with a stop loss and take profit. Check fills and exit orders in your Alpaca Paper dashboard.</p>

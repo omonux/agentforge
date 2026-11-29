@@ -204,6 +204,7 @@ async def _alpaca_account(mode: str, base_url: str):
     if blocked:
         notice += " Broker trading is blocked or unverified."
     return {"connected": True, "environment": mode.upper(), "exchange": "Alpaca",
+            "cash": account.get("cash"), "equity": account.get("equity"),
             "account_status": status, "trading_blocked": blocked, "notice": notice}
 
 
@@ -251,3 +252,26 @@ async def alpaca_paper_bracket(order: AlpacaPaperBracket):
         raise HTTPException(502, "Paper order outcome is unknown. Check Alpaca before retrying.")
     return {"environment": "PAPER", "id": accepted["id"],
             "status": accepted.get("status"), "client_order_id": order.client_order_id}
+
+@router.get("/alpaca-paper/spy-price")
+async def alpaca_paper_spy_price():
+    key = read_secret("alpaca_paper_api_key")
+    secret = read_secret("alpaca_paper_api_secret")
+    if not key or not secret:
+        raise HTTPException(409, "Connect Alpaca Paper first.")
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            response = await client.get(
+                "https://data.alpaca.markets/v2/stocks/SPY/trades/latest",
+                params={"feed": "iex"},
+                headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret},
+            )
+        response.raise_for_status()
+        trade = response.json()["trade"]
+        price = Decimal(str(trade["p"]))
+        timestamp = trade["t"]
+        if not price.is_finite() or price <= 0 or not isinstance(timestamp, str):
+            raise ValueError("Invalid trade")
+    except (httpx.HTTPError, ValueError, ArithmeticError, KeyError, TypeError) as exc:
+        raise HTTPException(502, "Alpaca IEX price unavailable.") from exc
+    return {"price": str(price), "timestamp": timestamp}
