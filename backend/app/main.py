@@ -58,6 +58,7 @@ async def life(app):
   c.execute("INSERT OR IGNORE INTO auto_trade_settings(id,updated) VALUES(1,?)",(stamp(),))
   c.execute("UPDATE auto_trade_settings SET max_open_positions=MIN(max_open_positions,2) WHERE max_open_positions>2")
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_positions(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,side TEXT NOT NULL,quantity REAL NOT NULL,entry_price REAL NOT NULL,stop_price REAL NOT NULL,target_price REAL NOT NULL,opened TEXT NOT NULL)")
+  c.execute("CREATE TABLE IF NOT EXISTS paper_initial_stops(position_id TEXT PRIMARY KEY, stop_price DOUBLE PRECISION NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_events(id TEXT PRIMARY KEY,event_type TEXT NOT NULL,symbol TEXT,details TEXT,pnl REAL,created TEXT NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS trading_safety_state(id INTEGER PRIMARY KEY CHECK(id=1),emergency_stopped INTEGER NOT NULL DEFAULT 0,reason TEXT,updated TEXT NOT NULL)")
   c.execute("INSERT OR IGNORE INTO trading_safety_state(id,updated) VALUES(1,?)",(stamp(),))
@@ -805,7 +806,8 @@ async def monitor_paper_positions():
  certify exchange-side quote freshness. Fail closed on missing/invalid quotes.
  """
  async with _paper_position_monitor_lock:
-  positions=rows("SELECT * FROM auto_trade_positions ORDER BY opened")
+  positions=rows("""SELECT p.*, r.stop_price AS initial_stop FROM auto_trade_positions p
+                  LEFT JOIN paper_initial_stops r ON r.position_id=p.id ORDER BY p.opened""")
   if not positions:
    return {"checked":0,"closed":0,"errors":[]}
   prices=await fetch_fresh_prices([p["symbol"] for p in positions])
@@ -833,16 +835,22 @@ async def monitor_paper_positions():
      reason="EARLY_NET_PROFIT"
     if reason:
      # Estimated net after round-trip fees and slippage; paper only.
-     pnl=estimated_net
+     details = (f"{reason}; fast_quote_monitor; simulated_spot_price={price:.8f}; "
+                f"estimated_net_pnl={estimated_net:.6f}; estimated_cost={estimated_cost:.6f}")
      with db() as conn:
-      deleted=conn.execute("DELETE FROM auto_trade_positions WHERE id=?",(pos["id"],)).rowcount
+      deleted = conn.execute("DELETE FROM auto_trade_positions WHERE id=?", (pos["id"],)).rowcount
+      if deleted:
+       conn.execute("DELETE FROM paper_initial_stops WHERE position_id=?", (pos["id"],))
+       conn.execute("INSERT INTO auto_trade_events VALUES(?,?,?,?,?,?)",
+                    (str(uuid.uuid4()), "PAPER_EXIT", symbol, details, estimated_net, stamp()))
      if deleted:
-      auto_event("PAPER_EXIT",symbol,f"{reason}; fast_quote_monitor; simulated_spot_price={price:.8f}; estimated_net_pnl={estimated_net:.6f}; estimated_cost={estimated_cost:.6f}",pnl)
-      closed+=1
+      closed += 1
      continue
     entry=float(pos["entry_price"]); old_stop=float(pos["stop_price"])
-    if (pos["side"]=="BUY" and old_stop<entry) or (pos["side"]=="SELL" and old_stop>entry):
-     new_stop=trailing_stop(pos["side"],entry,old_stop,price)
+    initial_stop = pos["initial_stop"]
+    stop_on_risk_side = (pos["side"]=="BUY" and old_stop<entry) or (pos["side"]=="SELL" and old_stop>entry)
+    if initial_stop is not None or stop_on_risk_side:
+     new_stop=trailing_stop(pos["side"],entry,old_stop,price,initial_stop=initial_stop)
      if new_stop!=old_stop:
       with db() as conn:
        updated=conn.execute("UPDATE auto_trade_positions SET stop_price=? WHERE id=? AND stop_price=?",
@@ -1209,6 +1217,7 @@ async def auto_trade_run_once():
      auto_event("RISK_BLOCK",symbol,"Duplicate symbol or maximum open positions; no new paper entry")
      continue
     c.execute("INSERT INTO auto_trade_positions VALUES(?,?,?,?,?,?,?,?)",(ident,symbol,signal["side"],quantity,price,stop,target,stamp()))
+    c.execute("INSERT INTO paper_initial_stops VALUES(?,?)", (ident, stop))
    auto_event("PAPER_ENTRY",symbol,f"side={signal['side']}; confidence={signal['directional_confidence']}; qty={quantity:.8f}; stake_usdt={stake_details["stake_usdt"]:.4f}; stop={stop}; target={target}")
    actions.append({"symbol":symbol,"action":"OPEN_PAPER","side":signal["side"],"quantity":round(quantity,8),"stake_usdt":stake_details["stake_usdt"],"entry":price,"stop":stop,"target":target,"confidence":signal["directional_confidence"]})
    open_positions.append({"symbol":symbol}); entries_today+=1
