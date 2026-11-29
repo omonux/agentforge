@@ -46,6 +46,8 @@ UNIVERSE = ("BTC/USD", "ETH/USD", "SOL/USD", "LTC/USD", "BCH/USD", "LINK/USD", "
 MAX_NOTIONAL_USD = Decimal("100")
 MAX_PLANNED_RISK_USD = Decimal("5")
 STOP_FRACTION = Decimal("0.015")
+CRYPTO_SCAN_CANDLES = 48
+CRYPTO_BARS_TOTAL_LIMIT = 500  # Alpaca's bars limit is shared across all requested symbols.
 
 
 def _ensure(conn):
@@ -125,6 +127,19 @@ def _planned_quantity(entry: Decimal, increment: Decimal, min_order_size: Decima
     if quantity < min_order_size or quantity * entry < Decimal("1"):
         return Decimal(0)
     return quantity
+
+
+def _bars_params(symbols: list[str], end: datetime) -> dict:
+    """Request a full recent window for every pair within Alpaca's total-row limit."""
+    start = end - timedelta(minutes=5 * CRYPTO_SCAN_CANDLES)
+    return {
+        "symbols": ",".join(symbols),
+        "timeframe": "5Min",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "limit": CRYPTO_BARS_TOTAL_LIMIT,
+        "sort": "asc",
+    }
 
 
 def _bars_signal(symbol: str, bars: list[dict], now: datetime) -> tuple[dict, dict | None]:
@@ -243,9 +258,7 @@ async def _scan():
             await run_in_threadpool(_activity, "Crypto scanner paused while any Alpaca Paper order or position is open; only one account position is allowed at a time.")
             return
         end = datetime.now(timezone.utc) - timedelta(minutes=1)
-        bars_response = await client.get(DATA + "/bars", params={
-            "symbols": ",".join(symbols), "timeframe": "5Min", "end": end.isoformat(), "limit": 100,
-        })
+        bars_response = await client.get(DATA + "/bars", params=_bars_params(symbols, end))
         bars_response.raise_for_status()
         bars_by_symbol = bars_response.json().get("bars", {})
     now = datetime.now(timezone.utc)
