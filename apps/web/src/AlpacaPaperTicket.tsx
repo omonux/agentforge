@@ -15,12 +15,12 @@ export default function AlpacaPaperTicket() {
   useEffect(() => {
     async function refresh() {
       try {
-        const res = await apiFetch(autoPath, {signal: AbortSignal.timeout(10000)});
+        const res = await apiFetch(autoPath, {signal: AbortSignal.timeout(20000)});
         if (!res.ok) throw new Error();
         setAuto(await res.json());
         setAutoError("");
       } catch {
-        setAutoError("Could not load automatic paper trading status.");
+        setAutoError("Status refresh failed. Any status shown is from the last successful check.");
       }
     }
     void refresh();
@@ -50,10 +50,16 @@ export default function AlpacaPaperTicket() {
     setRefreshing(true);
     const base = API + "/api/v1/trading/live-account/";
     async function read(path: string, method: "GET" | "POST") {
-      const res = await apiFetch(base + path, {method, signal: AbortSignal.timeout(15000)});
-      if (!res.ok) throw new Error("Unavailable");
-      return res.json();
+      const res = await apiFetch(base + path, {method, signal: AbortSignal.timeout(25000)});
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(res.status === 401 ? "Sign in again to check this account."
+          : typeof data?.detail === "string" ? data.detail : `AgentForge returned HTTP ${res.status}.`);
+      }
+      return data;
     }
+    const problem = (reason: unknown) => reason instanceof Error && reason.name === "Error"
+      ? reason.message : "Request timed out or the connection dropped. Try refreshing.";
     const usd = (value: unknown) => value != null && Number.isFinite(Number(value))
       ? Number(value).toLocaleString("en-US", {style: "currency", currency: "USD"}) : "Unavailable";
     try {
@@ -64,12 +70,12 @@ export default function AlpacaPaperTicket() {
       for (const [index, label] of ["Paper account", "Live account"].entries()) {
         const result = results[index];
         next[label] = result.status === "fulfilled"
-          ? `Cash ${usd(result.value.cash)} · Equity ${usd(result.value.equity)}` : "Unavailable · check Alpaca credentials";
+          ? `Cash ${usd(result.value.cash)} · Equity ${usd(result.value.equity)}` : problem(result.reason);
       }
       const quote = results[2];
       next["SPY · latest IEX trade"] = quote.status === "fulfilled"
         ? `${usd(quote.value.price)} · ${new Date(quote.value.timestamp).toLocaleString()}`
-        : "Price unavailable";
+        : problem(quote.reason);
       setFigures(next);
     } finally {
       setRefreshing(false);
