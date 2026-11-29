@@ -301,7 +301,7 @@ export default function AlpacaPaperTicket() {
         <article><small>Open-trade P&amp;L</small><strong data-result={pnlState(performance?.unrealized_pnl_usd)}>{performance?.open_positions.length ? usd(performance.unrealized_pnl_usd) : "No open AI trade"}</strong><span>{performance?.open_positions.length ? "Broker mark · before fees" : "Waiting for a filled AI entry"}</span></article>
         <article><small>AI trade record</small><strong>{performance ? `${performance.winning_trades} wins · ${performance.losing_trades} losses` : "Loading…"}</strong><span>{performance?.ai_orders ?? 0} AI orders tracked</span></article>
       </div>
-      <div className="ai-performance-action"><b>What the AI is doing</b><span>{performanceError || performance?.latest_ai_action || "Checking the latest AI activity…"}</span></div>
+      <div className="ai-performance-action"><b>What the AI is doing</b><span>{autoError || auto?.message || performanceError || performance?.latest_ai_action || "Checking the latest AI activity…"}</span></div>
       <p className="ai-performance-note">{performance?.notice || "AI-only results are read from Alpaca Paper order history. No paper order has been sent by this check."} Earlier AI entries may not be included.</p>
     </section>
     <section className="alpaca-history" aria-labelledby="alpaca-history-title">
