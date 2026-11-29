@@ -8,7 +8,7 @@ from .omonux_profit_protection import trailing_stop
 from .omonux_stake_sizing import adaptive_paper_quantity
 from .omonux_fast_monitor import fetch_fresh_prices, paper_exit_reason
 from .omonux_early_profit import early_profit_decision
-from .omonux_exchange_market_data import fetch_both_market_candles, fetch_market_candles, fetch_coinbase_research_candles
+from .omonux_exchange_market_data import fetch_both_market_candles, fetch_market_candles, fetch_coinbase_research_candles, fetch_live_quote
 from .omonux_universe import UNIVERSE_SYMBOLS, scan_market_universe
 from .omonux_live_books import scan_live_books
 from .omonux_council import run_council
@@ -510,6 +510,16 @@ async def omonux_market(symbol: str, interval: str = "30m", limit: int = 120):
  except ValueError as e: raise HTTPException(400,str(e))
  except httpx.HTTPStatusError as e: raise HTTPException(502,f"Market data provider returned HTTP {e.response.status_code}.")
  except httpx.RequestError: raise HTTPException(502,"Could not reach Binance market data. Try again shortly.")
+
+@app.get("/api/v1/trading/market/quote/{symbol}")
+async def omonux_market_quote(symbol: str):
+ """Read-only public last-price snapshot with Binance/Bybit/Coinbase fallback."""
+ try:
+  return await fetch_live_quote(symbol)
+ except ValueError as exc:
+  raise HTTPException(400, str(exc)) from exc
+ except RuntimeError as exc:
+  raise HTTPException(503, str(exc)) from exc
 
 @app.get("/api/v1/trading/signals")
 async def omonux_signals(symbols: str = "BTCUSDT,ETHUSDT,SOLUSDT", interval: str = "30m"):

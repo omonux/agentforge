@@ -6,6 +6,8 @@ candle. This module never reads credentials and never places orders.
 from __future__ import annotations
 
 import time
+import math
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -106,6 +108,57 @@ async def fetch_coinbase_research_candles(symbol: str, interval: str, limit: int
     if len(candles) < 30 or end * 1000 - candles[-1]["close_time"] > width * 1000:
         raise ValueError("Coinbase candles are stale or insufficient.")
     return product, candles
+
+
+
+async def fetch_live_quote(symbol: str) -> dict[str, Any]:
+    """Fetch a public last-price snapshot, trying independent venues in order.
+
+    observed_at is server receipt time, not an exchange timestamp. This is
+    display-only market data and must never be treated as an executable quote.
+    """
+    market = validate_symbol(symbol)
+    from .omonux_fast_monitor import fetch_fresh_prices
+
+    try:
+        prices = await fetch_fresh_prices([market])
+    except Exception:
+        prices = {}
+    if market in prices:
+        return {"symbol": market, "price": prices[market], "source": "Binance Spot",
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "notice": "Public last-price snapshot; not an executable quote or order fill."}
+
+    async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
+        try:
+            response = await client.get(f"{BYBIT}/v5/market/tickers",
+                                        params={"category": "spot", "symbol": market})
+            response.raise_for_status()
+            payload = response.json()
+            rows = payload.get("result", {}).get("list", [])
+            value = float(rows[0]["lastPrice"]) if payload.get("retCode") == 0 and rows else 0
+            if math.isfinite(value) and value > 0:
+                return {"symbol": market, "price": value, "source": "Bybit Spot",
+                        "observed_at": datetime.now(timezone.utc).isoformat(),
+                        "notice": "Public last-price snapshot; not an executable quote or order fill."}
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError):
+            pass
+
+        if market.endswith("USDT"):
+            product = market[:-4] + "-USD"
+            try:
+                response = await client.get(
+                    f"https://api.exchange.coinbase.com/products/{product}/ticker")
+                response.raise_for_status()
+                value = float(response.json()["price"])
+                if math.isfinite(value) and value > 0:
+                    return {"symbol": market, "price": value,
+                            "source": f"Coinbase {product} USD proxy",
+                            "observed_at": datetime.now(timezone.utc).isoformat(),
+                            "notice": "Public USD proxy snapshot; not an executable USDT quote or order fill."}
+            except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                pass
+    raise RuntimeError("No fresh Binance, Bybit, or Coinbase quote is available for this market.")
 
 
 async def fetch_market_candles(
