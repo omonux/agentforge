@@ -1,7 +1,7 @@
 """Opt-in Alpaca Paper stock automation with a durable daily order claim."""
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, time as datetime_time
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 import uuid
 from zoneinfo import ZoneInfo
@@ -21,11 +21,23 @@ from .omonux_live_account import (
 
 router = APIRouter(prefix="/api/v1/trading/alpaca-paper-auto")
 PAPER = "https://paper-api.alpaca.markets"
-SYMBOL = "SPY"
 AUTO_ORDER_PREFIX = "af-auto-"
 MAX_PLANNED_RISK_USD = MAX_PAPER_PLANNED_RISK_USD
 STOP_RISK_FRACTION = Decimal("0.005")
 CENT = Decimal("0.01")
+SCAN_UNIVERSE = (
+    "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "GOOG", "AVGO", "BRK.B", "JPM",
+    "XOM", "LLY", "WMT", "V", "MA", "COST", "ORCL", "NFLX", "JNJ", "ABBV",
+    "PG", "HD", "CVX", "KO", "MRK", "BAC", "CRM", "AMD", "CSCO", "ACN",
+    "IBM", "GE", "CAT", "RTX", "UNH", "TMO", "LIN", "NKE", "MCD", "DIS",
+    "WFC", "C", "GS", "SPGI", "QCOM", "TXN", "NOW", "AMAT", "MU", "INTU",
+    "ISRG", "ABT", "PEP", "PM", "COP", "UPS", "HON", "ADP", "LOW", "DHR",
+    "DE", "BLK", "BKNG", "ANET", "PLTR", "COIN", "UBER", "ABNB", "DASH", "SHOP",
+    "TGT", "MSTR", "TSM", "ARM", "PANW", "SNPS", "CDNS", "KLAC", "LRCX", "MDLZ",
+    "PFE", "CEG", "SOFI", "HOOD", "PYPL", "XYZ", "FDX", "BA", "MMM", "CVS",
+    "AMGN", "GILD", "VRTX", "REGN", "BSX", "SYK", "ICE", "CME", "MO", "DUK",
+    "SPY", "QQQ", "IWM", "DIA", "XLF", "XLK", "XLE", "XLV", "SMH", "VOO",
+)
 
 
 def _paper_levels(entry: Decimal) -> tuple[Decimal, Decimal, Decimal] | None:
@@ -66,7 +78,31 @@ def _ensure(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS alpaca_paper_activity (
         id TEXT PRIMARY KEY, created TEXT NOT NULL, message TEXT NOT NULL
     )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS alpaca_paper_scan_snapshot (
+        id INTEGER PRIMARY KEY, updated_at TEXT NOT NULL, payload TEXT NOT NULL
+    )""")
     conn.execute("INSERT INTO alpaca_paper_auto(id) VALUES(1) ON CONFLICT(id) DO NOTHING")
+
+
+def _store_scan(snapshot: dict):
+    encoded = json.dumps(snapshot, separators=(",", ":"))
+    with db() as conn:
+        _ensure(conn)
+        conn.execute("""INSERT INTO alpaca_paper_scan_snapshot(id,updated_at,payload) VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload""",
+            (snapshot.get("scanned_at", datetime.now(timezone.utc).isoformat()), encoded))
+
+
+@router.get("/universe")
+def universe_status():
+    with db() as conn:
+        _ensure(conn)
+        row = conn.execute("SELECT payload FROM alpaca_paper_scan_snapshot WHERE id=1").fetchone()
+        return json.loads(row["payload"]) if row else {
+            "status": "not_scanned", "message": "The multi-stock scanner has not run yet.",
+            "symbols_scanned": 0, "universe_size": len(SCAN_UNIVERSE),
+            "eligible_count": 0, "symbols": list(SCAN_UNIVERSE), "rows": [], "ranked_candidates": [],
+        }
 
 
 @router.get("")
@@ -112,7 +148,7 @@ async def performance():
     try:
         async with httpx.AsyncClient(timeout=10, headers=headers, follow_redirects=False) as client:
             response = await client.get(PAPER + "/v2/orders", params={
-                "status": "all", "limit": 500, "nested": "true", "symbols": SYMBOL,
+                "status": "all", "limit": 500, "nested": "true",
             })
             response.raise_for_status()
             orders = response.json()
@@ -147,7 +183,7 @@ async def performance():
                     losses += int(trade_realized < 0)
                 elif remaining > 0 and entry_price > 0:
                     open_positions.append({
-                        "symbol": order.get("symbol", SYMBOL),
+                        "symbol": order.get("symbol", ""),
                         "quantity": float(remaining),
                         "entry_price": float(entry_price),
                         "client_order_id": order.get("client_order_id"),
@@ -156,13 +192,14 @@ async def performance():
             unrealized: Decimal | None = Decimal(0)
             if open_positions:
                 try:
-                    position_response = await client.get(PAPER + f"/v2/positions/{SYMBOL}")
-                    position_response.raise_for_status()
-                    position_data = position_response.json()
-                    mark = _decimal(position_data.get("current_price"))
-                    if mark <= 0:
-                        raise ValueError("Alpaca did not return a valid mark price")
                     for position in open_positions:
+                        position_response = await client.get(
+                            PAPER + f"/v2/positions/{position['symbol']}")
+                        position_response.raise_for_status()
+                        position_data = position_response.json()
+                        mark = _decimal(position_data.get("current_price"))
+                        if mark <= 0:
+                            raise ValueError("Alpaca did not return a valid mark price")
                         pnl = (mark - Decimal(str(position["entry_price"]))) * Decimal(str(position["quantity"]))
                         position["mark_price"] = float(mark)
                         position["unrealized_pnl_usd"] = float(pnl)
@@ -233,16 +270,80 @@ def _headers():
     )}
 
 
+def _evaluate_symbol(symbol: str, bars: list[dict], now: datetime) -> tuple[dict, dict | None]:
+    row = {"symbol": symbol, "status": "skipped", "score": 0, "rank": None,
+           "price": None, "change_5_bars_pct": None, "change_15_bars_pct": None,
+           "volume_ratio": None, "resistance": None,
+           "reason": "No current-session candles returned by Alpaca IEX."}
+    bars = bars[-48:]
+    if len(bars) < 24:
+        row["reason"] = f"Insufficient completed candles ({len(bars)}/24 minimum)."
+        return row, None
+    try:
+        latest = datetime.fromisoformat(bars[-1]["t"].replace("Z", "+00:00"))
+        if not timedelta(minutes=5) <= now - latest <= timedelta(minutes=30):
+            row["reason"] = "Latest completed candle is stale or too recent to verify."
+            return row, None
+        closes = [Decimal(str(bar["c"])) for bar in bars]
+        entry = closes[-1].quantize(CENT, rounding=ROUND_DOWN)
+        if not entry.is_finite() or entry < Decimal("1"):
+            row["reason"] = "Price is invalid or below the $1 scan floor."
+            return row, None
+        sma10 = sum(closes[-10:]) / Decimal(10)
+        change5 = closes[-1] / closes[-6] - 1
+        change15 = closes[-1] / closes[-16] - 1
+        volumes = [max(Decimal(0), _decimal(bar.get("v"))) for bar in bars]
+        baseline_volume = sum(volumes[-21:-1]) / Decimal(max(1, len(volumes[-21:-1])))
+        volume_ratio = volumes[-1] / baseline_volume if baseline_volume > 0 else Decimal(0)
+        base_levels = _paper_levels(entry)
+        if base_levels is None:
+            row["reason"] = "Could not calculate a valid stop within the $5 planned-risk cap."
+            return row, None
+        stop, _, planned_risk = base_levels
+        resistance = _resistance_price(bars[:-1], entry, planned_risk)
+        row.update({"price": float(entry), "change_5_bars_pct": round(float(change5 * 100), 3),
+                    "change_15_bars_pct": round(float(change15 * 100), 3),
+                    "volume_ratio": round(float(volume_ratio), 2),
+                    "resistance": float(resistance) if resistance is not None else None})
+        if entry <= sma10 or change5 <= 0 or change15 <= 0:
+            row["reason"] = "Momentum filter failed: price must be above its 10-bar average with positive 5- and 15-bar movement."
+            return row, None
+        if volume_ratio < Decimal("0.5"):
+            row["reason"] = "Recent candle volume is below half the 20-bar average."
+            return row, None
+        if resistance is None:
+            row["reason"] = "No recent swing resistance offers at least 2R reward room."
+            return row, None
+        room_r = (resistance - entry) / planned_risk
+        trend_points = min(20.0, max(0.0, float((entry / sma10 - 1) * 4000)))
+        short_points = min(25.0, max(0.0, float(change5 * 1600)))
+        medium_points = min(15.0, max(0.0, float(change15 * 800)))
+        volume_points = min(15.0, max(0.0, float(volume_ratio * 7.5)))
+        room_points = min(15.0, max(0.0, float((room_r - 2) * 7.5 + 5)))
+        score = min(100.0, 30.0 + trend_points + short_points + medium_points + volume_points + room_points)
+        row.update({"status": "eligible", "score": round(score, 1),
+                    "reason": "Momentum, volume and at least 2R room to resistance passed. Score ranks setups; it is not a profit probability."})
+        return row, {"entry": entry, "stop": stop, "target": resistance.quantize(CENT, rounding=ROUND_DOWN),
+                     "risk": planned_risk, "score": score, "change5": float(change5 * 100),
+                     "change15": float(change15 * 100), "volume_ratio": float(volume_ratio),
+                     "resistance": resistance}
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        row["reason"] = "Candle data could not be normalized."
+        return row, None
+
+
 async def _scan():
     state = await run_in_threadpool(status)
-    day = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    eastern = ZoneInfo("America/New_York")
+    local_now = datetime.now(eastern)
+    day = local_now.date().isoformat()
     if not state["enabled"] or state["last_day"] == day:
         return
     headers = await run_in_threadpool(_headers)
     if not all(headers.values()):
         await run_in_threadpool(_record, "Alpaca Paper credentials are missing.")
         return
-    async with httpx.AsyncClient(timeout=8, headers=headers, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=12, headers=headers, follow_redirects=False) as client:
         async def get(url, **kwargs):
             response = await client.get(url, **kwargs)
             response.raise_for_status()
@@ -250,6 +351,12 @@ async def _scan():
 
         clock = await get(PAPER + "/v2/clock")
         if clock.get("is_open") is not True:
+            await run_in_threadpool(_store_scan, {
+                "status": "waiting_market", "scanned_at": datetime.now(timezone.utc).isoformat(),
+                "symbols_scanned": 0, "universe_size": len(SCAN_UNIVERSE), "eligible_count": 0,
+                "message": "Waiting for the US stock market to open.", "symbols": list(SCAN_UNIVERSE),
+                "rows": [], "ranked_candidates": [],
+            })
             await run_in_threadpool(_record, "Waiting for the US stock market to open.")
             return
         orders, positions = await asyncio.gather(
@@ -257,69 +364,111 @@ async def _scan():
             get(PAPER + "/v2/positions"),
         )
         if orders != [] or positions != []:
+            await run_in_threadpool(_store_scan, {
+                "status": "blocked_exposure", "scanned_at": datetime.now(timezone.utc).isoformat(),
+                "symbols_scanned": 0, "universe_size": len(SCAN_UNIVERSE), "eligible_count": 0,
+                "message": "Scanning paused: the Alpaca Paper account has an open order or position.",
+                "symbols": list(SCAN_UNIVERSE), "rows": [], "ranked_candidates": [],
+            })
             await run_in_threadpool(_record, "Waiting until the paper account has no open orders or positions.")
             return
         now = datetime.now(timezone.utc)
         end = now - timedelta(minutes=16)
+        session_open = datetime.combine(local_now.date(), datetime_time(9, 30), tzinfo=eastern)
         data = await get("https://data.alpaca.markets/v2/stocks/bars", params={
-            "symbols": SYMBOL, "timeframe": "5Min", "feed": "iex",
-            "start": (end - timedelta(days=5)).isoformat(), "end": end.isoformat(),
+            "symbols": ",".join(SCAN_UNIVERSE), "timeframe": "5Min", "feed": "iex",
+            "start": session_open.isoformat(), "end": end.isoformat(), "limit": 10000,
         })
-    bars = data["bars"].get(SYMBOL, [])[-48:]
-    if len(bars) < 24:
-        await run_in_threadpool(_record, "Waiting for sufficient stock candles.")
+    bars_by_symbol = data.get("bars", {}) if isinstance(data, dict) else {}
+    rows, order_inputs = [], {}
+    for symbol in SCAN_UNIVERSE:
+        bars = bars_by_symbol.get(symbol, []) if isinstance(bars_by_symbol, dict) else []
+        row, setup = _evaluate_symbol(symbol, bars, now)
+        rows.append(row)
+        if setup:
+            order_inputs[symbol] = setup
+    ranked = sorted(order_inputs, key=lambda symbol: order_inputs[symbol]["score"], reverse=True)
+    rank_by_symbol = {symbol: rank for rank, symbol in enumerate(ranked, 1)}
+    for row in rows:
+        if row["symbol"] in rank_by_symbol:
+            row["rank"] = rank_by_symbol[row["symbol"]]
+    rows.sort(key=lambda row: (row.get("rank") or 9999, row["symbol"]))
+    snapshot = {
+        "status": "scanned", "scanned_at": datetime.now(timezone.utc).isoformat(),
+        "symbols_scanned": len(rows), "universe_size": len(SCAN_UNIVERSE),
+        "eligible_count": len(ranked), "symbols": list(SCAN_UNIVERSE),
+        "message": f"Scanned {len(rows)} symbols; {len(ranked)} passed the entry filters.",
+        "rows": rows,
+        "ranked_candidates": [{"rank": rank, "symbol": symbol, "score": round(order_inputs[symbol]["score"], 1),
+            "price": float(order_inputs[symbol]["entry"]), "change_5_bars_pct": round(order_inputs[symbol]["change5"], 3),
+            "change_15_bars_pct": round(order_inputs[symbol]["change15"], 3),
+            "volume_ratio": round(order_inputs[symbol]["volume_ratio"], 2),
+            "resistance": float(order_inputs[symbol]["resistance"])}
+            for rank, symbol in enumerate(ranked[:5], 1)],
+    }
+    await run_in_threadpool(_store_scan, snapshot)
+    if not ranked:
+        await run_in_threadpool(_record, f"Scanned {len(rows)} symbols; no setup passed the entry rules. No order was sent.")
         return
-    latest = datetime.fromisoformat(bars[-1]["t"].replace("Z", "+00:00"))
-    if not timedelta(minutes=5) <= now - latest <= timedelta(minutes=30):
-        await run_in_threadpool(_record, "Waiting for recent completed stock candles.")
-        return
-    closes = [Decimal(str(bar["c"])) for bar in bars]
-    entry = closes[-1].quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-    if not entry.is_finite() or not Decimal("1") <= entry <= Decimal("1000"):
-        return
-    if entry <= sum(closes[-10:]) / 10 or closes[-1] <= closes[-5]:
-        await run_in_threadpool(_record, "WAIT: the paper momentum filter did not pass.")
-        return
-    await run_in_threadpool(_record, f"{SYMBOL}: momentum passed. Asking the AI to assess completed 5-minute IEX candles.")
-    raw = await ask("research", f"Assess this simulated long momentum setup for {SYMBOL}. "
-                    f"Completed 5-minute IEX closes in USD: {closes}. "
-                    'Return one JSON object only: {"decision":"BUY or WAIT","reason":"one brief evidence-based sentence"}. '
-                    "Use WAIT when evidence is mixed. Use only supplied observations.")
+
+    selected_pool = ranked[:5]
+    evidence = [{"symbol": symbol, "price": float(order_inputs[symbol]["entry"]),
+                 "change_5_bars_pct": round(order_inputs[symbol]["change5"], 3),
+                 "change_15_bars_pct": round(order_inputs[symbol]["change15"], 3),
+                 "volume_ratio": round(order_inputs[symbol]["volume_ratio"], 2),
+                 "resistance": float(order_inputs[symbol]["resistance"]),
+                 "planned_stop_risk_usd": float(order_inputs[symbol]["risk"]),
+                 "rank_score": round(order_inputs[symbol]["score"], 1)} for symbol in selected_pool]
+    await run_in_threadpool(_record, f"Scanned {len(rows)} symbols. AI reviewing the top {len(evidence)} eligible paper setups.")
+    raw = await ask("research", "Choose at most one simulated long setup from these ranked US equity candidates. "
+                    f"Completed 5-minute IEX evidence: {json.dumps(evidence)}. "
+                    'Return JSON only: {"decision":"BUY or WAIT","symbol":"one listed symbol or empty","reason":"one evidence-based sentence"}. '
+                    "Use only supplied evidence. Prefer WAIT when evidence is mixed or weak. A rank score is not a profit probability; never claim a gain is certain.")
     try:
         assessment = json.loads(raw)
         decision = assessment["decision"]
+        symbol = str(assessment.get("symbol", "")).upper()
         reason = assessment["reason"]
         if decision not in ("BUY", "WAIT") or not isinstance(reason, str) or not reason.strip():
             raise ValueError("Invalid assessment")
     except (ValueError, TypeError, KeyError):
-        await run_in_threadpool(_record, "WAIT: the AI returned an invalid assessment.")
+        snapshot.update({"status": "ai_invalid", "message": "The AI returned an invalid selection; no order was sent."})
+        await run_in_threadpool(_store_scan, snapshot)
+        await run_in_threadpool(_record, snapshot["message"])
         return
-    await run_in_threadpool(_record, f"AI assessment: {decision}. {reason.strip()[:350]}")
+    if decision == "BUY" and symbol not in selected_pool:
+        snapshot.update({"status": "ai_invalid_symbol", "ai_decision": "WAIT",
+                         "message": "AI selection was outside the reviewed candidates; no order was sent."})
+        await run_in_threadpool(_store_scan, snapshot)
+        await run_in_threadpool(_record, snapshot["message"])
+        return
+    snapshot.update({"status": "ai_reviewed", "ai_decision": decision,
+                     "selected_symbol": symbol if symbol in order_inputs else None,
+                     "ai_reason": reason.strip()[:350],
+                     "message": f"AI assessment: {decision}" + (f" {symbol}" if symbol in order_inputs else "") + f". {reason.strip()[:300]}"})
+    await run_in_threadpool(_store_scan, snapshot)
+    await run_in_threadpool(_record, snapshot["message"])
     if decision != "BUY":
         return
-    reference = AUTO_ORDER_PREFIX + uuid.uuid5(uuid.NAMESPACE_URL, f"agentforge/alpaca/{day}").hex
-    base_levels = _paper_levels(entry)
-    if base_levels is None:
-        await run_in_threadpool(_record, "WAIT: could not calculate a valid stop within the $5 planned-risk cap.")
-        return
-    stop, _, planned_risk = base_levels
-    resistance = _resistance_price(bars[:-1], entry, planned_risk)
-    if resistance is None:
-        await run_in_threadpool(_record, "WAIT: no recent resistance level has enough room for a 2R target.")
-        return
-    target = resistance.quantize(CENT, rounding=ROUND_DOWN)
-    order = AlpacaPaperBracket(symbol=SYMBOL, quantity=1, entry_limit=entry,
+    entry, stop, target, planned_risk = (order_inputs[symbol]["entry"], order_inputs[symbol]["stop"],
+                                         order_inputs[symbol]["target"], order_inputs[symbol]["risk"])
+    reference = AUTO_ORDER_PREFIX + uuid.uuid5(uuid.NAMESPACE_URL, f"agentforge/alpaca/{day}/{symbol}").hex
+    order = AlpacaPaperBracket(symbol=symbol, quantity=1, entry_limit=entry,
                               stop_loss=stop, take_profit=target, client_order_id=reference)
     if not await run_in_threadpool(_claim, day, reference):
         return
-    await run_in_threadpool(_record, f"Paper bracket planned for {SYMBOL}: 1 share, entry limit ${order.entry_limit}, "
+    await run_in_threadpool(_record, f"Paper bracket planned for {symbol}: 1 share, entry limit ${order.entry_limit}, "
                             f"initial stop ${order.stop_loss}, resistance target ${order.take_profit}; "
                             f"planned stop risk ${planned_risk} (maximum $5 before gaps/slippage). Reference: {reference}")
     try:
         result = await alpaca_paper_bracket(order)
-        message = f"Alpaca Paper acknowledged {SYMBOL}: {result['status']}. Reference: {reference}"
+        message = f"Alpaca Paper acknowledged {symbol}: {result['status']}. Reference: {reference}"
+        snapshot.update({"status": "order_submitted", "selected_symbol": symbol,
+                         "order_status": result.get("status"), "message": message})
     except Exception:
         message = f"Paper order not confirmed. Check Alpaca using {reference}. The engine will not retry today."
+        snapshot.update({"status": "order_unconfirmed", "selected_symbol": symbol, "message": message})
+    await run_in_threadpool(_store_scan, snapshot)
     await run_in_threadpool(_record, message)
 
 
@@ -334,7 +483,7 @@ async def _manage_resistance_exit() -> bool:
     try:
         async with httpx.AsyncClient(timeout=8, headers=headers, follow_redirects=False) as client:
             response = await client.get(PAPER + "/v2/orders", params={
-                "status": "all", "limit": 500, "nested": "true", "symbols": SYMBOL,
+                "status": "all", "limit": 500, "nested": "true",
             })
             response.raise_for_status()
             orders = response.json()
@@ -344,15 +493,11 @@ async def _manage_resistance_exit() -> bool:
                          and str(order.get("client_order_id", "")).startswith(AUTO_ORDER_PREFIX)]
             if not ai_orders:
                 return False
-            quote_response = await client.get(
-                f"https://data.alpaca.markets/v2/stocks/{SYMBOL}/trades/latest", params={"feed": "iex"})
-            quote_response.raise_for_status()
-            quote = _decimal(quote_response.json().get("trade", {}).get("p"))
-            if quote <= 0:
-                raise ValueError("Alpaca returned an invalid latest trade")
-
             active = []
             for order in ai_orders:
+                symbol = str(order.get("symbol", "")).upper()
+                if symbol not in SCAN_UNIVERSE:
+                    continue
                 entry_qty = max(Decimal(0), _decimal(order.get("filled_qty")))
                 legs = order.get("legs") if isinstance(order.get("legs"), list) else []
                 legs = [leg for leg in legs if isinstance(leg, dict)]
@@ -366,6 +511,12 @@ async def _manage_resistance_exit() -> bool:
                 if remaining <= 0:
                     continue
                 active.append(order)
+                quote_response = await client.get(
+                    f"https://data.alpaca.markets/v2/stocks/{symbol}/trades/latest", params={"feed": "iex"})
+                quote_response.raise_for_status()
+                quote = _decimal(quote_response.json().get("trade", {}).get("p"))
+                if quote <= 0:
+                    raise ValueError("Alpaca returned an invalid latest trade")
                 take_profit = next((leg for leg in legs
                                     if leg.get("type") == "limit" and leg.get("status") not in
                                     {"filled", "canceled", "rejected", "expired"}), None)
@@ -389,10 +540,10 @@ async def _manage_resistance_exit() -> bool:
                 readback = verify.json()
                 if _decimal(readback.get("stop_price")) != trailing_stop:
                     await run_in_threadpool(_record_exit_activity,
-                        f"Resistance was reached for {SYMBOL}, but Alpaca did not confirm the 1% protective stop update. Existing broker exits remain in place; check Alpaca Paper Orders.")
+                        f"Resistance was reached for {symbol}, but Alpaca did not confirm the 1% protective stop update. Existing broker exits remain in place; check Alpaca Paper Orders.")
                     continue
                 await run_in_threadpool(_record_exit_activity,
-                    f"{SYMBOL} reached resistance ${resistance}. Alpaca confirmed the protective stop was raised to ${trailing_stop}; it will trigger after a 1% pullback from resistance, subject to gaps/slippage.")
+                    f"{symbol} reached resistance ${resistance}. Alpaca confirmed the protective stop was raised to ${trailing_stop}; it will trigger after a 1% pullback from resistance, subject to gaps/slippage.")
             return bool(active)
     except httpx.TimeoutException:
         await run_in_threadpool(_record_exit_activity,

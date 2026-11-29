@@ -5,6 +5,27 @@
   border-radius: 14px;
   background: linear-gradient(135deg, rgba(25, 31, 57, .96), rgba(15, 25, 42, .96));
 }
+.ai-universe {
+  margin: 20px 0;
+  padding: 18px;
+  border: 1px solid rgba(142, 132, 255, .24);
+  border-radius: 14px;
+  background: linear-gradient(145deg, rgba(20, 31, 52, .98), rgba(13, 23, 39, .98));
+}
+.ai-universe h5 { margin: 16px 0 9px; color: #e9edfb; font-size: 13px; }
+.ai-universe-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.ai-universe-summary span { padding: 11px; border: 1px solid #293754; border-radius: 9px; background: #111c30; color: #9aa8c0; font-size: 11px; }
+.ai-universe-summary b { display: block; margin-bottom: 4px; color: #f0f3ff; font-size: 17px; }
+.ai-universe-reason { padding: 11px 13px; border-left: 3px solid #9584ff; background: rgba(7, 14, 27, .58); color: #cbd5e8; font-size: 12px; line-height: 1.5; }
+.ai-universe-table-wrap { overflow-x: auto; border: 1px solid #293754; border-radius: 9px; }
+.ai-universe-table { width: 100%; border-collapse: collapse; color: #cbd5e8; font-size: 11px; }
+.ai-universe-table th, .ai-universe-table td { padding: 9px 10px; border-bottom: 1px solid rgba(80, 99, 132, .24); text-align: left; vertical-align: top; white-space: nowrap; }
+.ai-universe-table th { color: #9aa8c0; font-weight: 700; }
+.ai-universe-all td:last-child { min-width: 300px; white-space: normal; line-height: 1.45; }
+.ai-universe details { margin-top: 13px; }
+.ai-universe details summary { cursor: pointer; color: #c0b7ff; font-size: 12px; }
+.ai-universe-symbols { color: #cbd5e8; font-size: 11px; line-height: 1.7; }
+.ai-universe details .ai-universe-table-wrap { max-height: 420px; overflow: auto; margin-top: 10px; }
 .ai-performance-head {
   display: flex;
   align-items: center;
@@ -76,4 +97,6 @@
   .ai-performance-grid { grid-template-columns: 1fr; }
   .ai-performance-grid article { min-height: 84px; }
   .ai-performance-head { align-items: flex-start; }
+  .ai-universe { padding: 13px; }
+  .ai-universe-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

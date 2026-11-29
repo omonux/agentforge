@@ -15,6 +15,34 @@ type PaperPerformance = {
   notice: string;
 };
 
+type UniverseRow = {
+  symbol: string;
+  status: string;
+  rank: number | null;
+  score: number;
+  price: number | null;
+  change_5_bars_pct: number | null;
+  change_15_bars_pct: number | null;
+  volume_ratio: number | null;
+  resistance: number | null;
+  reason: string;
+};
+
+type UniverseSnapshot = {
+  status: string;
+  scanned_at?: string;
+  symbols_scanned: number;
+  universe_size?: number;
+  eligible_count: number;
+  message: string;
+  ai_decision?: string;
+  selected_symbol?: string | null;
+  ai_reason?: string;
+  symbols?: string[];
+  ranked_candidates: UniverseRow[];
+  rows: UniverseRow[];
+};
+
 export default function AlpacaPaperTicket() {
   const submitting = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -27,7 +55,31 @@ export default function AlpacaPaperTicket() {
   const [performance, setPerformance] = useState<PaperPerformance>();
   const [performanceError, setPerformanceError] = useState("");
   const [performanceRefreshing, setPerformanceRefreshing] = useState(false);
+  const [universe, setUniverse] = useState<UniverseSnapshot>();
+  const [universeError, setUniverseError] = useState("");
+  const [universeRefreshing, setUniverseRefreshing] = useState(false);
   const autoPath = API + "/api/v1/trading/alpaca-paper-auto";
+
+  async function refreshUniverse() {
+    setUniverseRefreshing(true);
+    try {
+      const res = await apiFetch(autoPath + "/universe", {signal: AbortSignal.timeout(15000)});
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Could not load stock scan results.");
+      setUniverse(data);
+      setUniverseError("");
+    } catch (error) {
+      setUniverseError(error instanceof Error ? error.message : "Could not load stock scan results.");
+    } finally {
+      setUniverseRefreshing(false);
+    }
+  }
+
+  useEffect(() => {
+    void refreshUniverse();
+    const timer = window.setInterval(() => void refreshUniverse(), 60000);
+    return () => window.clearInterval(timer);
+  }, [autoPath]);
 
   async function refreshPerformance() {
     setPerformanceRefreshing(true);
@@ -167,6 +219,8 @@ export default function AlpacaPaperTicket() {
     ? "Unavailable" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(2)}`;
   const pnlState = (value: number | null | undefined) => value == null ? "unknown"
     : value > 0 ? "gain" : value < 0 ? "loss" : "flat";
+  const pct = (value: number | null | undefined) => value == null || !Number.isFinite(value)
+    ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
   const events = auto?.activity ?? [];
   return <section className="panel alpaca-workspace" aria-labelledby="alpaca-title">
     <header className="alpaca-header">
@@ -181,7 +235,7 @@ export default function AlpacaPaperTicket() {
         <div key={label}><dt>{label}</dt><dd>{figures[label] ?? "Refresh to load"}</dd></div>)}
     </dl>
     <div className="alpaca-engine">
-      <div><h4>Automatic paper trading</h4><p>SPY · 5-minute scans · One share per day. The AI checks momentum; a paper bracket targets recent resistance with a $5 planned-risk stop. If resistance is reached before the target fills, the exit manager raises the broker stop to 1% below resistance. The monitor checks every 30 seconds while an AI order is active; gaps can affect fills.</p></div>
+      <div><h4>Automatic paper trading</h4><p>{universe?.universe_size || 110} US stocks and ETFs · 5-minute scans · One share and one AI entry per day. Rules rank recent momentum, volume, and room to resistance; the AI reviews up to five candidates. A paper bracket uses a $5 maximum planned risk. If resistance is reached before the target fills, the exit manager raises the broker stop to 1% below resistance. Gaps can cause larger losses. Scores rank setups; they do not predict profit.</p></div>
       <button className="alpaca-switch" data-state={auto ? (auto.enabled ? "on" : "off") : "unknown"}
         type="button" role="switch" aria-label="Automatic Alpaca paper trading"
         aria-checked={Boolean(auto?.enabled)} disabled={!auto || changing}
@@ -190,6 +244,47 @@ export default function AlpacaPaperTicket() {
       </button>
       <p className="alpaca-status" role="status">{autoError || auto?.message || "Loading automation status…"}</p>
     </div>
+    <section className="ai-universe" aria-labelledby="ai-universe-title" aria-live="polite">
+      <div className="ai-performance-head">
+        <div><span>LIVE MARKET RESEARCH · PAPER EXECUTION ONLY</span><h4 id="ai-universe-title">Multi-stock scanner</h4></div>
+        <button className="secondary" type="button" disabled={universeRefreshing} onClick={() => void refreshUniverse()}>
+          {universeRefreshing ? "Refreshing…" : "Refresh scan"}
+        </button>
+      </div>
+      <div className="ai-universe-summary">
+        <span><b>{universe?.symbols_scanned ?? "—"}</b> scanned</span>
+        <span><b>{universe?.eligible_count ?? "—"}</b> passed filters</span>
+        <span><b>{universe?.ai_decision || "—"}</b> AI decision</span>
+        <span><b>{universe?.selected_symbol || "No entry"}</b> selected</span>
+      </div>
+      <p role="status">{universeError || universe?.message || "Waiting for the next market-hours scan."}{universe?.scanned_at ? ` Last scan: ${new Date(universe.scanned_at).toLocaleString()}.` : ""}</p>
+      {universe?.ai_reason && <p className="ai-universe-reason"><b>AI explanation:</b> {universe.ai_reason}</p>}
+      <h5>Top ranked setups</h5>
+      {universe?.ranked_candidates?.length ? <div className="ai-universe-table-wrap"><table className="ai-universe-table">
+        <thead><tr><th>Rank</th><th>Symbol</th><th>Score</th><th>5-bar</th><th>15-bar</th><th>Vol.</th><th>Resistance</th></tr></thead>
+        <tbody>{universe.ranked_candidates.map(row => <tr key={row.symbol}>
+          <td>{row.rank}</td><td><b>{row.symbol}</b></td><td>{row.score}/100</td>
+          <td>{pct(row.change_5_bars_pct)}</td><td>{pct(row.change_15_bars_pct)}</td>
+          <td>{row.volume_ratio == null ? "—" : `${row.volume_ratio.toFixed(2)}×`}</td>
+          <td>{row.resistance == null ? "—" : `$${row.resistance.toFixed(2)}`}</td>
+        </tr>)}</tbody>
+      </table></div> : <p>{universe?.status === "not_scanned" ? "The scanner is ready; it starts checking these symbols during US market hours when automatic trading is enabled." : universe?.status === "waiting_market" ? "The US market is closed. The scanner will resume during market hours." : universe?.status === "blocked_exposure" ? "The Paper account has an open order or position, so this scanner is paused to avoid adding exposure." : universe?.status === "scanned" ? "No setups passed the current filters. The AI waits instead of forcing a trade." : "Waiting for the first market-hours scan."}</p>}
+      {universe?.rows?.length ? <details>
+        <summary>Review all {universe.rows.length} scanned symbols and skip reasons</summary>
+        <div className="ai-universe-table-wrap"><table className="ai-universe-table ai-universe-all">
+          <thead><tr><th>Symbol</th><th>Result</th><th>Score</th><th>Price</th><th>Reason</th></tr></thead>
+          <tbody>{universe.rows.map(row => <tr key={row.symbol}>
+            <td><b>{row.symbol}</b></td><td>{row.status === "eligible" ? `Rank ${row.rank}` : "Skipped"}</td>
+            <td>{row.score}</td><td>{row.price == null ? "—" : `$${row.price.toFixed(2)}`}</td><td>{row.reason}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </details> : null}
+      {!universe?.rows?.length && universe?.symbols?.length ? <details>
+        <summary>Show the {universe.symbols.length}-symbol watchlist</summary>
+        <p className="ai-universe-symbols">{universe.symbols.join(" · ")}</p>
+      </details> : null}
+      <p className="ai-performance-note">Research ranks recent completed 5-minute candles, momentum, volume, and room to resistance. Historical signals cannot identify guaranteed winners. This scanner sends paper orders only.</p>
+    </section>
     <section className="ai-performance" aria-labelledby="ai-performance-title" aria-live="polite">
       <div className="ai-performance-head">
         <div><span>AI · ALPACA PAPER</span><h4 id="ai-performance-title">AI trade results</h4></div>
