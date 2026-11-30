@@ -71,9 +71,16 @@ def _state():
     with db() as conn:
         _ensure(conn)
         row = dict(conn.execute("SELECT last_day,message FROM alpaca_paper_crypto_auto WHERE id=1").fetchone())
+        incidents = [dict(item) for item in conn.execute(
+            "SELECT id,symbol,quantity,stop_order_id,exit_order_id FROM alpaca_paper_crypto_positions WHERE status='unprotected' ORDER BY updated_at DESC"
+        ).fetchall()]
+    if incidents:
+        row["unresolved_positions"] = incidents
+        row["message"] = (f"URGENT: {len(incidents)} Alpaca Paper crypto position(s) need broker reconciliation. "
+                           f"Check {', '.join(item['symbol'] for item in incidents)} in Alpaca Paper Positions and Orders before another trade.")
     from .alpaca_paper_auto import status as stock_auto_status
     row["enabled"] = int(bool(stock_auto_status().get("enabled")))
-    if not row["enabled"]:
+    if not row["enabled"] and not incidents:
         row["message"] = "Crypto paper scans follow the Automatic paper trading switch above; it is currently off."
     return row
 
@@ -91,6 +98,23 @@ def _save_snapshot(snapshot: dict):
             ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,payload=excluded.payload""",
             (snapshot.get("scanned_at", datetime.now(timezone.utc).isoformat()),
              json.dumps(snapshot, separators=(",", ":"))))
+
+
+def _save_position(position: dict):
+    """Persist an entry before attempting protection so failures remain visible."""
+    with db() as conn:
+        _ensure(conn)
+        conn.execute("""INSERT INTO alpaca_paper_crypto_positions
+            (id,symbol,quantity,entry_price,stop_price,target_price,stop_order_id,exit_order_id,status,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET symbol=excluded.symbol,quantity=excluded.quantity,
+            entry_price=excluded.entry_price,stop_price=excluded.stop_price,target_price=excluded.target_price,
+            stop_order_id=excluded.stop_order_id,exit_order_id=excluded.exit_order_id,
+            status=excluded.status,updated_at=excluded.updated_at""",
+            (position["id"], position["symbol"], str(position["quantity"]),
+             str(position["entry_price"]), str(position["stop_price"]), str(position["target_price"]),
+             position.get("stop_order_id") or "", position.get("exit_order_id"), position["status"],
+             datetime.now(timezone.utc).isoformat()))
 
 
 def _headers():
@@ -343,6 +367,12 @@ async def _scan():
         return
     entry = None
     stop_order = None
+    order_id = reference
+    filled_qty = Decimal(0)
+    fill_price = Decimal(0)
+    stop = Decimal(0)
+    target = Decimal(0)
+    stop_id = ""
     try:
         async with httpx.AsyncClient(timeout=10, headers=headers, follow_redirects=False) as client:
             entry_response = await client.post(PAPER + "/v2/orders", json={
@@ -380,6 +410,14 @@ async def _scan():
             target = _round_down(max(setup["target"], fill_price + (fill_price-stop)*2), step)
             if fill_price <= 0 or (fill_price-limit_price)*filled_qty > MAX_PLANNED_RISK_USD:
                 raise ValueError("Fill price or planned crypto stop risk is outside the $5 cap.")
+            # Save the filled exposure before sending the separate stop order.
+            # If the next request times out, the scheduler and dashboard can
+            # still see that an entry exists and must be reconciled.
+            await run_in_threadpool(_save_position, {
+                "id": order_id, "symbol": symbol, "quantity": filled_qty,
+                "entry_price": fill_price, "stop_price": stop, "target_price": target,
+                "stop_order_id": "", "status": "unprotected",
+            })
             stop_id = "af-auto-x-" + uuid.uuid4().hex
             stop_response = await client.post(PAPER + "/v2/orders", json={
                 "symbol":symbol, "qty":str(filled_qty), "side":"sell", "type":"stop_limit",
@@ -387,6 +425,11 @@ async def _scan():
                 "client_order_id":stop_id,
             })
             stop_response.raise_for_status(); stop_order = stop_response.json()
+            await run_in_threadpool(_save_position, {
+                "id": order_id, "symbol": symbol, "quantity": filled_qty,
+                "entry_price": fill_price, "stop_price": stop, "target_price": target,
+                "stop_order_id": stop_order.get("id") or "", "status": "unprotected",
+            })
             verify = await client.get(PAPER + f"/v2/orders/{stop_order['id']}")
             verify.raise_for_status(); verified = verify.json()
             if (verified.get("status") not in {"new", "accepted", "pending_new", "held"}
@@ -394,42 +437,67 @@ async def _scan():
                     or _d(verified.get("stop_price")) != stop
                     or _d(verified.get("limit_price")) != limit_price):
                 raise ValueError("Alpaca did not confirm the crypto stop-limit levels by read-back.")
-            with db() as conn:
-                _ensure(conn)
-                conn.execute("INSERT INTO alpaca_paper_crypto_positions VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (order_id, symbol, str(filled_qty), str(fill_price), str(stop), str(target),
-                     str(verified["id"]), None, "open", datetime.now(timezone.utc).isoformat()))
+            await run_in_threadpool(_save_position, {
+                "id": order_id, "symbol": symbol, "quantity": filled_qty,
+                "entry_price": fill_price, "stop_price": stop, "target_price": target,
+                "stop_order_id": verified["id"], "status": "open",
+            })
             message = (f"Alpaca Paper filled {symbol} crypto entry at ${fill_price}; broker stop-limit confirmed at ${stop}/${limit_price}; "
                        f"target ${target} is monitored by the service. Planned stop risk ≤ $5; gaps and stop-limit non-fills can exceed it.")
             await run_in_threadpool(_activity, message)
             snapshot.update({"status":"order_protected","message":message,"order_id":order_id})
             await run_in_threadpool(_save_snapshot, snapshot)
     except Exception as exc:
-        # If entry filled but a stop could not be confirmed, try to cancel any
-        # unverified stop and flatten the PAPER position immediately.
+        # Do not issue a second market sell when the first stop/close request
+        # may already be working. Preserve the known broker IDs and make the
+        # unresolved exposure explicit for reconciliation.
         try:
-            async with httpx.AsyncClient(timeout=8, headers=headers, follow_redirects=False) as client:
-                if stop_order and stop_order.get("id"):
-                    await client.delete(PAPER + f"/v2/orders/{stop_order['id']}")
-                filled = _d((entry or {}).get("filled_qty"))
-                if filled > 0:
-                    await client.post(PAPER + "/v2/orders", json={
-                        "symbol": symbol, "qty": str(filled), "side": "sell", "type": "market",
-                        "time_in_force": "gtc", "client_order_id": "af-auto-x-" + uuid.uuid4().hex,
-                    })
-                    await run_in_threadpool(_activity, f"Crypto protective stop confirmation failed for {symbol}; emergency Alpaca Paper close submitted. Verify its fill in Paper Orders.")
-                else:
-                    await run_in_threadpool(_activity, f"Crypto entry/stop confirmation failed ({type(exc).__name__}); inspect Alpaca Paper Orders before retrying. No repeat entry today.")
+            async with httpx.AsyncClient(timeout=5, headers=headers, follow_redirects=False) as client:
+                if order_id:
+                    entry_check = await client.get(PAPER + f"/v2/orders/{order_id}")
+                    if entry_check.status_code == 200:
+                        entry = entry_check.json()
+                if stop_id and not stop_order:
+                    stop_check = await client.get(PAPER + "/v2/orders:by_client_order_id",
+                                                  params={"client_order_id": stop_id})
+                    if stop_check.status_code == 200:
+                        stop_order = stop_check.json()
         except Exception:
-            await run_in_threadpool(_activity, f"Crypto protective stop/entry could not be confirmed ({type(exc).__name__}); urgently inspect Alpaca Paper Orders. No repeat entry today.")
-        snapshot.update({"status":"order_unconfirmed","message":"Entry or protective stop was not fully confirmed; inspect Alpaca Paper Orders."})
+            pass
+        filled_qty = max(filled_qty, _d((entry or {}).get("filled_qty")))
+        fill_price = max(fill_price, _d((entry or {}).get("filled_avg_price")))
+        if filled_qty > 0:
+            if fill_price <= 0:
+                fill_price = setup["entry"]
+            if stop <= 0:
+                stop = _round_down(fill_price * (Decimal(1)-STOP_FRACTION), _d(asset_info[_canonical(symbol)].get("price_increment") or "0.01"))
+            if target <= 0:
+                target = setup["target"]
+        stop_broker_id = (stop_order or {}).get("id")
+        if filled_qty > 0:
+            try:
+                await run_in_threadpool(_save_position, {
+                    "id": order_id, "symbol": symbol, "quantity": filled_qty,
+                    "entry_price": fill_price, "stop_price": stop, "target_price": target,
+                    "stop_order_id": stop_broker_id or "", "status": "unprotected",
+                })
+            except Exception:
+                pass
+        message = (f"URGENT: Alpaca Paper entry/protection is unresolved for {symbol}. "
+                   f"Entry order {order_id}; stop order {stop_broker_id or 'not confirmed'}; "
+                   f"filled quantity {filled_qty}. AgentForge did not confirm a close. "
+                   "Check Alpaca Paper Positions and Orders before any new trade.")
+        await run_in_threadpool(_activity, f"{message} Error: {type(exc).__name__}.")
+        snapshot.update({"status":"order_unconfirmed","message":message,
+                         "order_id":order_id,"stop_order_id":stop_broker_id,
+                         "filled_qty":str(filled_qty),"incident":"unresolved_paper_exposure"})
         await run_in_threadpool(_save_snapshot, snapshot)
 
 
 async def _manage_exits():
     with db() as conn:
         _ensure(conn)
-        positions = [dict(row) for row in conn.execute("SELECT * FROM alpaca_paper_crypto_positions WHERE status IN ('open','closing')").fetchall()]
+        positions = [dict(row) for row in conn.execute("SELECT * FROM alpaca_paper_crypto_positions WHERE status IN ('open','closing','unprotected')").fetchall()]
     if not positions:
         return False
     headers = await run_in_threadpool(_headers)
@@ -438,6 +506,44 @@ async def _manage_exits():
     async with httpx.AsyncClient(timeout=8, headers=headers, follow_redirects=False) as client:
         for position in positions:
             try:
+                # An entry can fill even when stop placement times out. If no
+                # stop ID was acknowledged, reconcile the broker position and
+                # open sell orders before submitting one idempotent paper close.
+                if position["status"] == "unprotected" and not position.get("stop_order_id"):
+                    encoded_symbol = url_quote(position["symbol"], safe="")
+                    pos_resp = await client.get(PAPER + f"/v2/positions/{encoded_symbol}")
+                    if pos_resp.status_code == 404:
+                        with db() as conn:
+                            conn.execute("UPDATE alpaca_paper_crypto_positions SET status='closed',updated_at=? WHERE id=?",
+                                         (datetime.now(timezone.utc).isoformat(),position["id"]))
+                        await run_in_threadpool(_activity, f"Reconciliation found no remaining Alpaca Paper {position['symbol']} position; incident marked closed.")
+                        continue
+                    pos_resp.raise_for_status(); broker_position = pos_resp.json()
+                    pending = await client.get(PAPER + "/v2/orders", params={"status":"open","symbols":position["symbol"],"limit":500})
+                    pending.raise_for_status()
+                    sell_orders = [item for item in pending.json() if item.get("side") == "sell"]
+                    if sell_orders:
+                        await run_in_threadpool(_activity, f"URGENT: {position['symbol']} has an unresolved Alpaca Paper position and an open sell order; checking again without duplicating the order.")
+                        continue
+                    recovery_client_id = "af-crypto-recover-" + str(position["id"]).replace("-", "")[:24]
+                    existing = await client.get(PAPER + "/v2/orders:by_client_order_id",
+                                                params={"client_order_id":recovery_client_id})
+                    if existing.status_code == 200:
+                        close_data = existing.json()
+                    elif existing.status_code == 404:
+                        close = await client.post(PAPER + "/v2/orders", json={
+                            "symbol":position["symbol"], "qty":broker_position.get("qty"),
+                            "side":"sell", "type":"market", "time_in_force":"gtc",
+                            "client_order_id":recovery_client_id,
+                        })
+                        close.raise_for_status(); close_data = close.json()
+                    else:
+                        existing.raise_for_status(); close_data = existing.json()
+                    with db() as conn:
+                        conn.execute("UPDATE alpaca_paper_crypto_positions SET status='closing',exit_order_id=?,updated_at=? WHERE id=?",
+                                     (close_data["id"],datetime.now(timezone.utc).isoformat(),position["id"]))
+                    await run_in_threadpool(_activity, f"URGENT: protection was not confirmed for {position['symbol']}; one idempotent Alpaca Paper emergency close is being reconciled as order {close_data['id']}.")
+                    continue
                 stop_resp = await client.get(PAPER + f"/v2/orders/{position['stop_order_id']}")
                 stop_resp.raise_for_status(); stop = stop_resp.json()
                 if stop.get("status") == "filled":
@@ -455,6 +561,23 @@ async def _manage_exits():
                 if quote <= 0:
                     continue
                 stop_active = stop.get("status") not in {"filled", "canceled", "rejected", "expired"}
+                if position["status"] == "unprotected" and stop_active:
+                    stop_matches = (_d(stop.get("qty")) == _d(position["quantity"])
+                                    and _d(stop.get("stop_price")) == _d(position["stop_price"]))
+                    if stop_matches:
+                        with db() as conn:
+                            conn.execute("UPDATE alpaca_paper_crypto_positions SET status='open',updated_at=? WHERE id=?",
+                                         (datetime.now(timezone.utc).isoformat(),position["id"]))
+                        position["status"] = "open"
+                    else:
+                        cancel = await client.delete(PAPER + f"/v2/orders/{position['stop_order_id']}")
+                        if cancel.status_code not in (200,204): cancel.raise_for_status()
+                        verify = await client.get(PAPER + f"/v2/orders/{position['stop_order_id']}")
+                        verify.raise_for_status(); stop = verify.json()
+                        if stop.get("status") not in {"canceled","rejected","expired"}:
+                            await run_in_threadpool(_activity, f"URGENT: broker stop levels for {position['symbol']} did not match the saved risk plan; cancellation is not confirmed, so no duplicate close was sent.")
+                            continue
+                        stop_active = False
                 target_hit = quote >= _d(position["target_price"])
                 if not target_hit and stop_active:
                     continue
