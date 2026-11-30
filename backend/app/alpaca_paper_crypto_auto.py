@@ -473,14 +473,6 @@ async def _scan():
                 stop = _round_down(fill_price * (Decimal(1)-STOP_FRACTION), _d(asset_info[_canonical(symbol)].get("price_increment") or "0.01"))
             if target <= 0:
                 target = setup["target"]
-            try:
-                await run_in_threadpool(_save_position, {
-                    "id": order_id, "symbol": symbol, "quantity": filled_qty,
-                    "entry_price": fill_price, "stop_price": stop, "target_price": target,
-                    "stop_order_id": (stop_order or {}).get("id") or "", "status": "unprotected",
-                })
-            except Exception:
-                pass
         stop_broker_id = (stop_order or {}).get("id")
         if filled_qty > 0:
             try:
