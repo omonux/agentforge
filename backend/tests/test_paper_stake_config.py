@@ -5,23 +5,23 @@ from app import main
 from app.omonux_stake_sizing import adaptive_paper_quantity
 
 
-def test_stake_cap_never_exceeds_ten_or_available_risk():
+def test_stake_cap_never_exceeds_twenty_or_available_risk():
     for confidence in (60, 80, 90, 99):
         qty, info=adaptive_paper_quantity(price=100,stop=99,equity=100,
             available_cash=100,risk_percent=5,max_notional_percent=100,
-            confidence=confidence,max_stake=10)
-        assert qty*100<=10+1e-9
+            confidence=confidence,max_stake=20)
+        assert qty*100<=20+1e-9
         assert info["leverage"]==1 and info["mode"]=="paper_only"
     qty,_=adaptive_paper_quantity(price=100,stop=90,equity=100,
         available_cash=100,risk_percent=1,max_notional_percent=100,
-        confidence=99,max_stake=10)
-    assert qty*100<=10.0+1e-9
+        confidence=99,max_stake=20)
+    assert qty*100<=20.0+1e-9
     assert qty*(100-90)<=1.0+1e-9
 
 
 def test_config_rejects_excessive_stake_or_positions():
     with pytest.raises(ValidationError):
-        main.AutoTradeConfig(max_paper_stake_usdt=10.01)
+        main.AutoTradeConfig(max_paper_stake_usdt=20.01)
     with pytest.raises(ValidationError):
         main.AutoTradeConfig(max_open_positions=3)
     with pytest.raises(ValidationError):

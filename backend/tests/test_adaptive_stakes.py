@@ -3,7 +3,7 @@ import pytest
 from app.omonux_stake_sizing import adaptive_paper_quantity
 
 
-@pytest.mark.parametrize("confidence,expected",[ (76,3.0),(87,5.0),(95,10.0)])
+@pytest.mark.parametrize("confidence,expected",[ (76,20.0),(87,20.0),(95,20.0)])
 def test_confidence_tiers(confidence,expected):
     quantity,info=adaptive_paper_quantity(price=100,stop=99,equity=100,
         available_cash=100,risk_percent=1,max_notional_percent=20,

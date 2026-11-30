@@ -54,8 +54,12 @@ async def life(app):
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_settings(id INTEGER PRIMARY KEY CHECK(id=1),running INTEGER NOT NULL DEFAULT 0,mode TEXT NOT NULL DEFAULT 'paper',risk_percent REAL NOT NULL DEFAULT 1,min_confidence INTEGER NOT NULL DEFAULT 75,max_open_positions INTEGER NOT NULL DEFAULT 2,max_daily_loss_percent REAL NOT NULL DEFAULT 3,cooldown_minutes INTEGER NOT NULL DEFAULT 30,max_trades_per_day INTEGER NOT NULL DEFAULT 5,max_notional_percent REAL NOT NULL DEFAULT 20,updated TEXT)")
   # Additive migration: preserve existing settings and positions.
   if "max_paper_stake_usdt" not in {column[1] for column in c.execute("PRAGMA table_info(auto_trade_settings)")}: 
-   c.execute("ALTER TABLE auto_trade_settings ADD COLUMN max_paper_stake_usdt REAL NOT NULL DEFAULT 10")
+   c.execute("ALTER TABLE auto_trade_settings ADD COLUMN max_paper_stake_usdt REAL NOT NULL DEFAULT 20")
   c.execute("INSERT OR IGNORE INTO auto_trade_settings(id,updated) VALUES(1,?)",(stamp(),))
+  c.execute("CREATE TABLE IF NOT EXISTS auto_trade_config_migrations(id TEXT PRIMARY KEY,applied TEXT NOT NULL)")
+  if not c.execute("SELECT 1 FROM auto_trade_config_migrations WHERE id=?",("stake-cap-20",)).fetchone():
+   c.execute("UPDATE auto_trade_settings SET max_paper_stake_usdt=20 WHERE id=1 AND max_paper_stake_usdt=10")
+   c.execute("INSERT INTO auto_trade_config_migrations(id,applied) VALUES(?,?)",("stake-cap-20",stamp()))
   c.execute("UPDATE auto_trade_settings SET max_open_positions=MIN(max_open_positions,2) WHERE max_open_positions>2")
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_positions(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,side TEXT NOT NULL,quantity REAL NOT NULL,entry_price REAL NOT NULL,stop_price REAL NOT NULL,target_price REAL NOT NULL,opened TEXT NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS paper_initial_stops(position_id TEXT PRIMARY KEY, stop_price DOUBLE PRECISION NOT NULL)")
@@ -791,7 +795,7 @@ class AutoTradeConfig(BaseModel):
  risk_percent:float=Field(default=1,ge=0.1,le=5)
  min_confidence:int=Field(default=75,ge=1,le=100)
  max_open_positions:int=Field(default=2,ge=1,le=2)
- max_paper_stake_usdt:float=Field(default=10,ge=1,le=10,allow_inf_nan=False)
+ max_paper_stake_usdt:float=Field(default=20,ge=1,le=20,allow_inf_nan=False)
  max_daily_loss_percent:float=Field(default=3,gt=0,le=100)
  cooldown_minutes:int=Field(default=30,ge=0,le=1440)
  max_trades_per_day:int=Field(default=5,ge=1,le=100)
@@ -883,7 +887,7 @@ async def fast_paper_monitor_scheduler():
    raise
   except Exception as exc:
    auto_event("PAPER_MONITOR_ERROR",details=type(exc).__name__)
-  await asyncio.sleep(10)
+  await asyncio.sleep(5)
 
 
 async def auto_trade_scheduler():
