@@ -12,7 +12,7 @@ MAX_PLANNED_STOP_LOSS_USDT = 5.0
 def adaptive_paper_quantity(*, price: float, stop: float, equity: float,
                             available_cash: float, risk_percent: float,
                             max_notional_percent: float, confidence: float,
-                            min_stake: float = 1.0, max_stake: float = 10.0) -> tuple[float, dict]:
+                            min_stake: float = 1.0, max_stake: float = 20.0) -> tuple[float, dict]:
     values=(price,stop,equity,available_cash,risk_percent,max_notional_percent,confidence,min_stake,max_stake)
     if any(not math.isfinite(v) for v in values) or price<=0 or stop<=0 or equity<=0 or available_cash<0:
         raise ValueError("Invalid paper sizing inputs")
@@ -21,9 +21,9 @@ def adaptive_paper_quantity(*, price: float, stop: float, equity: float,
     stop_distance=abs(price-stop)
     if stop_distance<1e-12:
         return 0.0,{"reason":"Stop distance too small"}
-    # More confidence can allocate more, but confidence is not a probability.
+    # Confidence is a review gate, not a calibrated probability for stake sizing.
     tier=0 if confidence<75 else 1 if confidence<85 else 2 if confidence<92 else 3
-    preferred=(1.0,3.0,5.0,10.0)[tier]
+    preferred=max_stake
     stop_risk_budget = min(equity * risk_percent / 100, MAX_PLANNED_STOP_LOSS_USDT)
     stake=min(preferred,max_stake,equity*max_notional_percent/100,
               available_cash,stop_risk_budget*price/stop_distance)
