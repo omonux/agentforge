@@ -12,7 +12,7 @@ MAX_PLANNED_STOP_LOSS_USDT = 5.0
 def adaptive_paper_quantity(*, price: float, stop: float, equity: float,
                             available_cash: float, risk_percent: float,
                             max_notional_percent: float, confidence: float,
-                            min_stake: float = 1.0, max_stake: float = 10.0) -> tuple[float, dict]:
+                            min_stake: float = 1.0, max_stake: float = 20.0) -> tuple[float, dict]:
     values=(price,stop,equity,available_cash,risk_percent,max_notional_percent,confidence,min_stake,max_stake)
     if any(not math.isfinite(v) for v in values) or price<=0 or stop<=0 or equity<=0 or available_cash<0:
         raise ValueError("Invalid paper sizing inputs")
