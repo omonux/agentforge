@@ -12,7 +12,7 @@ type ExchangeKeyTableProps = {
   onChange: (name: string, value: string) => void;
   liveChecks: Record<string, { ok: boolean; detail: string }>;
   testing: string;
-  onTest: (exchange: string) => void;
+  onTest: (exchange: string, environment: "live" | "testnet" | "paper") => void;
   onRemove: (field: Field) => void;
 };
 
@@ -42,18 +42,20 @@ function ExchangeKeyTable({ fields, values, onChange, liveChecks, testing, onTes
       <tbody>{rows.map(row => {
         const required = [row.key, row.secret, ...(row.extra ? [row.extra] : [])].map(fieldByName);
         const ready = required.every(field => Boolean(field?.configured));
-        const canCheck = row.live || row.id === "alpaca-paper";
-        const check = canCheck ? liveChecks[row.id] : undefined;
+        const canCheck = row.live || row.id === "alpaca-paper" || (!row.live && (row.id === "binance" || row.id === "bybit"));
+        const environment: "live" | "testnet" | "paper" = row.live ? "live" : row.id === "alpaca-paper" ? "paper" : "testnet";
+        const checkKey = row.live ? row.id + "_live" : row.id === "alpaca-paper" ? row.id + "_paper" : row.id + "_testnet";
+        const check = canCheck ? liveChecks[checkKey] : undefined;
         return <tr key={row.id + row.environment}>
           <td><b>{row.exchange}</b></td><td><span className={row.live ? "exchange-env live" : "exchange-env"}>{row.environment}</span></td>
           <td>{renderField(row.key)}</td><td>{renderField(row.secret)}</td><td>{row.extra ? renderField(row.extra) : <span className="exchange-na">—</span>}</td>
           <td><div className="exchange-status">{check ? <span className={check.ok ? "exchange-result good" : "exchange-result bad"}>{check.detail}</span> : <span>{ready ? "Credentials saved" : "Not connected"}</span>}
-          {canCheck && <button type="button" className="connect-test" disabled={!ready || testing === row.id + "_live"} onClick={() => onTest(row.id)}>{testing === row.id + "_live" ? "Checking…" : "Check account"}</button>}</div></td>
+          {canCheck && <button type="button" className="connect-test" disabled={!ready || testing === checkKey} onClick={() => onTest(row.id, environment)}>{testing === checkKey ? "Checking…" : environment === "testnet" ? "Verify testnet" : environment === "paper" ? "Check paper account" : "Check account"}</button>}</div></td>
         </tr>;
       })}</tbody>
     </table>
     <div className="exchange-doc-links"><span>Official setup guides:</span><a href="https://www.binance.com/en/support/faq/detail/360002502072" target="_blank" rel="noreferrer">Binance API keys</a><a href="https://www.bybit.com/en/help-center/article/How-to-create-your-API-key" target="_blank" rel="noreferrer">Bybit API keys</a><a href="https://www.okx.com/docs-v5/en/" target="_blank" rel="noreferrer">OKX API guide</a></div>
-    <p className="exchange-table-note">Live account checks are read-only: they verify API access and do not place, change or cancel orders. Testnet keys are separate. To verify Binance or Bybit testnet keys, open Omonux Trading. PayPal is not configured in AgentForge; billing uses Paystack and OPay.</p>
+    <p className="exchange-table-note">Testnet checks verify the saved Binance or Bybit testnet key using read-only account requests; they never place orders. Live account checks are also read-only. The autonomous 50-market paper engine is an in-app simulation and does not send orders to Bybit. PayPal is not configured in AgentForge; billing uses Paystack and OPay.</p>
   </div>;
 }
 
@@ -132,16 +134,23 @@ export default function ConnectAPI({ onNotice }: Props) {
     finally { setTesting(""); }
   };
 
-  const checkLiveExchange = async (exchange: string) => {
-    setTesting(exchange + "_live"); setError("");
+  const checkExchange = async (exchange: string, environment: "live" | "testnet" | "paper") => {
+    const checkKey = environment === "live" ? exchange + "_live" : exchange + "_" + environment;
+    setTesting(checkKey); setError("");
     try {
-      const response = await apiFetch(API + "/api/v1/trading/live-account/" + exchange, { method: "POST" });
+      const endpoint = environment === "testnet"
+        ? API + "/api/v1/trading/exchanges/" + exchange + "/test"
+        : API + "/api/v1/trading/live-account/" + (environment === "paper" ? "alpaca-paper" : exchange);
+      const response = await apiFetch(endpoint, { method: "POST" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Read-only account check failed.");
-      setLiveChecks(current => ({ ...current, [exchange]: { ok: true, detail: "Connected · read-only" } }));
-      onNotice?.(data.notice || exchange.toUpperCase() + " live account check completed.");
+      const detail = environment === "testnet"
+        ? "Connected · testnet · " + (data.balances?.length ?? 0) + " funded assets · read-only"
+        : environment === "paper" ? "Connected · paper account · read-only" : "Connected · live account · read-only";
+      setLiveChecks(current => ({ ...current, [checkKey]: { ok: true, detail } }));
+      onNotice?.(data.notice || exchange.toUpperCase() + " " + environment + " account check completed.");
     } catch (e) {
-      setLiveChecks(current => ({ ...current, [exchange]: { ok: false, detail: e instanceof Error ? e.message : "Account check failed." } }));
+      setLiveChecks(current => ({ ...current, [checkKey]: { ok: false, detail: e instanceof Error ? e.message : "Account check failed." } }));
     } finally { setTesting(""); }
   };
 
@@ -185,7 +194,7 @@ export default function ConnectAPI({ onNotice }: Props) {
           <span className={"connect-state " + (service.check?.status === "connected" ? "connected" : service.configured ? "configured" : "missing")}>{service.check?.status === "connected" ? "Test passed" : service.check?.status === "manual" ? "Manual verification" : service.configured ? "Configured" : "Needs setup"}</span>
         </div>
         {service.id === "ai" && <div style={{padding:"0 18px 12px"}}><button type="button" className="connect-refresh" onClick={useGemini}>Use free-tier Google Gemini</button><small style={{display:"block",marginTop:8}}>Fills the Gemini base URL and model only. Paste your own Gemini API key below, then save all three fields together. This replaces the active chat provider settings, not the image provider.</small></div>}
-        {service.id === "trading" ? <ExchangeKeyTable fields={service.fields} values={values} liveChecks={liveChecks} testing={testing} onTest={checkLiveExchange} onRemove={removeField} onChange={(name, value) => { setValues(current => ({ ...current, [name]: value })); setEdited(current => ({ ...current, [name]: true })); }} /> : <div className="connect-fields">
+        {service.id === "trading" ? <ExchangeKeyTable fields={service.fields} values={values} liveChecks={liveChecks} testing={testing} onTest={checkExchange} onRemove={removeField} onChange={(name, value) => { setValues(current => ({ ...current, [name]: value })); setEdited(current => ({ ...current, [name]: true })); }} /> : <div className="connect-fields">
           {service.fields.map(field => <div className="connect-field" key={field.name}>
             <label htmlFor={field.name}>{field.label}{field.required && <i>Required</i>}</label>
             <div className="connect-input-row">
