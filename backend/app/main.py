@@ -943,6 +943,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
 class AutoTradeStrategyInput(BaseModel):
   prompt:str=Field(default="",max_length=2000)
 
+def get_auto_trade_strategy_prompt():
+  row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
+  return row["prompt"].strip()[:2000] if row and row["prompt"] else ""
+
 @app.get("/api/v1/trading/auto/strategy")
 def auto_trade_strategy_get():
   row=one("SELECT prompt,updated FROM auto_trade_strategy WHERE id=1")

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .main import current_ai_config, db, trading_safety_status
+from .main import current_ai_config, db, trading_safety_status, get_auto_trade_strategy_prompt
 from .omonux_council import run_council
 from .omonux_engine import build_signal
 from .omonux_integrations import read_secret
@@ -496,6 +496,7 @@ async def _scan():
             base_url=ai_base, api_key=ai_key, model=ai_model,
             multi_timeframe_candles={"15Min": council_bars(fifteen), "1Hour": council_bars(hourly)},
             market_type="stock",
+            strategy_prompt=await run_in_threadpool(get_auto_trade_strategy_prompt),
         )
         council_summary = {key: council.get(key) for key in (
             "approved", "decision", "supporting_votes", "vote_counts", "completed_agents",

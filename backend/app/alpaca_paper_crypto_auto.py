@@ -35,6 +35,11 @@ def trading_safety_status():
     return main_safety_status()
 
 
+def get_auto_trade_strategy_prompt():
+    from .main import get_auto_trade_strategy_prompt as main_strategy_prompt
+    return main_strategy_prompt()
+
+
 def read_secret(name: str):
     from .omonux_integrations import read_secret as read_integration_secret
     return read_integration_secret(name)
@@ -339,7 +344,8 @@ async def _scan():
     try:
         council = await run_council(symbol=symbol, timeframe="5Min", candles=candles,
                                     signal=signal, base_url=ai_base, api_key=ai_key, model=ai_model,
-                                    market_type="crypto")
+                                    market_type="crypto",
+                                    strategy_prompt=await run_in_threadpool(get_auto_trade_strategy_prompt))
     except Exception as exc:
         snapshot.update({"status":"council_unavailable", "ai_decision":"WAIT",
                          "message":f"Crypto AI council unavailable ({type(exc).__name__}); no order was sent."})
