@@ -42,6 +42,16 @@ def test_council_evidence_contains_explicit_data_limits():
     assert any("No order-book" in item for item in evidence["limitations"])
 
 
+def test_council_explains_market_mechanics_without_inventing_order_flow():
+    candles = [{"time": i, "open": 10, "high": 11, "low": 9, "close": 10, "volume": 100} for i in range(50)]
+    evidence = _market_evidence("BTCUSDT", "30m", candles, {"side": "HOLD", "confidence": 50})
+    mechanics = evidence["market_mechanics"]
+    assert mechanics["order_flow_observed"] is False
+    assert mechanics["verified_news_feed_available"] is False
+    assert any("matched trade" in item for item in mechanics["principles"])
+    assert any("stop hunting" in item for item in mechanics["principles"])
+
+
 def test_council_evidence_summarizes_real_completed_timeframes():
     candles = [{"time": i, "open": 10 + i, "high": 12 + i, "low": 9 + i, "close": 10 + i, "volume": 100} for i in range(50)]
     evidence = _market_evidence("BTCUSDT", "30m", candles, {"side": "BUY"}, {"30m": candles, "1h": candles})
