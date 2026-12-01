@@ -1209,8 +1209,8 @@ async def auto_trade_run_once():
    # The AI council is a second approval gate, not an execution authority.
    ai_base,ai_key,ai_model=current_ai_config()
    strategy_row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
-    strategy_prompt=strategy_row["prompt"] if strategy_row else ""
-    council=await run_council(symbol,"30m",cs,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt)
+   strategy_prompt=strategy_row["prompt"] if strategy_row else ""
+   council=await run_council(symbol,"30m",cs,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt)
    # Consume this candle only after the council returns successfully. A provider
    # outage must not permanently suppress a retry for the same completed candle.
    with db() as c:
@@ -1321,8 +1321,8 @@ async def trading_agent_council_scan(x: CouncilScanRequest):
   ai_base,ai_key,ai_model=current_ai_config()
   timeframe_evidence=await fetch_council_timeframes(symbol,x.timeframe,candles)
   strategy_row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
-   strategy_prompt=strategy_row["prompt"] if strategy_row else ""
-   result=await run_council(symbol,x.timeframe,candles,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt)
+  strategy_prompt=strategy_row["prompt"] if strategy_row else ""
+  result=await run_council(symbol,x.timeframe,candles,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt)
   return {"technical_signal":signal,"cross_venue_check":{"binance_close":candles[-1]["close"],"bybit_close":bybit_candles[-1]["close"],"price_divergence_percent":round(divergence,6),"passed":True},"council":result}
  except ValueError as exc:
   raise HTTPException(400,str(exc))
