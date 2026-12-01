@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 23690)
-Total output lines: 1560
-
 import os, uuid, asyncio, json
 from .omonux_engine import fetch_candles, build_signal, validate_symbol
 from .omonux_forex import router as forex_router
@@ -581,7 +578,410 @@ def add_watch(x:WatchItem):
  ident=str(uuid.uuid4())
  try:
   with db() as c: c.execute("INSERT INTO watchlist VALUES(?,?,?,?)",(ident,x.symbol.upper(),x.note,stamp()))
- except integrity_error_types(): raise HTTPE…5690 tokens truncated…eep trading under a mismatched old prompt.
+ except integrity_error_types(): raise HTTPException(409,"Symbol is already on the watchlist.")
+ return one("SELECT * FROM watchlist WHERE id=?",(ident,))
+@app.delete("/api/v1/trading/watchlist/{ident}")
+def delete_watch(ident:str):
+ with db() as c:
+  cur=c.execute("DELETE FROM watchlist WHERE id=?",(ident,))
+  if not cur.rowcount: raise HTTPException(404,"Watchlist item not found.")
+ return {"deleted":True}
+@app.get("/api/v1/analytics/summary")
+def analytics():
+ return {"tasks_total":one("SELECT COUNT(*) AS n FROM tasks")["n"],"tasks_completed":one("SELECT COUNT(*) AS n FROM tasks WHERE status='completed'")["n"],"leads_total":one("SELECT COUNT(*) AS n FROM leads")["n"],"tickets_open":one("SELECT COUNT(*) AS n FROM tickets WHERE status IN ('open','pending','escalated')")["n"],"content_drafts":one("SELECT COUNT(*) AS n FROM content_items WHERE status='draft'")["n"],"paper_trades":one("SELECT COUNT(*) AS n FROM paper_trades")["n"]}
+
+# --- Research-grade paper trading utilities: user-supplied close prices only ---
+def calculate_positions():
+ trades=rows("SELECT * FROM paper_trades ORDER BY created ASC")
+ positions={}
+ realized=0.0
+ for trade in trades:
+  sym=trade["symbol"]; side=trade["side"]; qty=float(trade["qty"]); price=float(trade["price"])
+  pos=positions.setdefault(sym,{"symbol":sym,"quantity":0.0,"cost_basis":0.0,"realized_pnl":0.0})
+  if side=="buy":
+   pos["quantity"]+=qty; pos["cost_basis"]+=qty*price
+  else:
+   avg=pos["cost_basis"]/pos["quantity"] if pos["quantity"] else 0.0
+   pnl=(price-avg)*qty
+   pos["realized_pnl"]+=pnl; realized+=pnl
+   pos["quantity"]-=qty; pos["cost_basis"]-=avg*qty
+  if abs(pos["quantity"])<1e-10: pos["quantity"]=0.0; pos["cost_basis"]=0.0
+ return [dict(p,average_entry=(p["cost_basis"]/p["quantity"] if p["quantity"] else 0.0)) for p in positions.values() if p["quantity"]>0],realized
+@app.get("/api/v1/trading/paper/portfolio")
+async def paper_portfolio():
+ positions,realized=calculate_positions()
+ unrealized_total=0.0
+ all_marked=True
+ for position in positions:
+  try:
+   candles=await fetch_candles(position["symbol"],"30m",60)
+   mark=float(candles[-1]["close"])
+   unrealized=(mark-position["average_entry"])*position["quantity"]
+   position["mark_price"]=mark
+   position["unrealized_pnl"]=round(unrealized,2)
+   position["total_pnl"]=round(position["realized_pnl"]+unrealized,2)
+   unrealized_total+=unrealized
+  except Exception:
+   # Keep the holding visible, but never invent a mark or report a partial
+   # portfolio total as if it covered every open position.
+   position["mark_price"]=None
+   position["unrealized_pnl"]=None
+   position["total_pnl"]=None
+   all_marked=False
+ return {"mode":"paper_only","positions":positions,"realized_pnl":round(realized,2),"unrealized_pnl":round(unrealized_total,2) if all_marked else None,"total_pnl":round(realized+unrealized_total,2) if all_marked else None,"open_positions":len(positions),"mark_to_market_complete":all_marked,"notice":"Unrealized P&L uses the latest available completed 30-minute candle. Totals are withheld if any open position cannot be priced."}
+@app.post("/api/v1/trading/backtests")
+def run_backtest(x:BacktestIn):
+ if x.fast_window>=x.slow_window: raise HTTPException(400,"Fast window must be smaller than slow window.")
+ if any(v<=0 for v in x.closes): raise HTTPException(400,"All close prices must be positive numbers.")
+ cash=float(x.initial_cash); units=0.0; peak=cash; max_dd=0.0; trades_count=0; equity=[]
+ fee=x.fee_bps/10000; slip=x.slippage_bps/10000
+ prev_signal=0
+ for i,close in enumerate(x.closes):
+  if i+1<x.slow_window:
+   equity.append(cash+units*close); continue
+  fast=sum(x.closes[i-x.fast_window+1:i+1])/x.fast_window
+  slow=sum(x.closes[i-x.slow_window+1:i+1])/x.slow_window
+  signal=1 if fast>slow else 0
+  if signal==1 and prev_signal==0 and units==0:
+   fill=close*(1+slip); units=cash/(fill*(1+fee)); cash=0.0; trades_count+=1
+  elif signal==0 and prev_signal==1 and units>0:
+   fill=close*(1-slip); cash=units*fill*(1-fee); units=0.0; trades_count+=1
+  prev_signal=signal
+  value=cash+units*close; equity.append(value); peak=max(peak,value)
+  if peak>0: max_dd=max(max_dd,(peak-value)/peak)
+ final=cash+units*x.closes[-1]
+ buy_hold=x.initial_cash*(x.closes[-1]/x.closes[0])
+ report={"strategy":"Long-only simple moving-average crossover","data_points":len(x.closes),"assumptions":"User-supplied closing prices; fee and slippage applied on simulated fills; no dividends, taxes, funding, borrow or market impact.","buy_and_hold_equity":round(buy_hold,2),"strategy_equity":round(final,2),"cash":round(cash,2),"open_units":round(units,8),"equity_curve":[round(v,2) for v in equity[-250:]]}
+ ident=str(uuid.uuid4()); ret=(final/x.initial_cash-1)*100
+ with db() as conn: conn.execute("INSERT INTO backtests VALUES(?,?,?,?,?,?,?,?,?,?,?)",(ident,x.symbol.upper(),x.fast_window,x.slow_window,x.initial_cash,final,ret,max_dd*100,trades_count,stamp(),str(report)))
+ return {"id":ident,"symbol":x.symbol.upper(),"return_pct":round(ret,2),"max_drawdown_pct":round(max_dd*100,2),"trade_count":trades_count,"report":report,"warning":"Historical simulation on supplied prices only. Not a prediction, recommendation or guarantee."}
+@app.get("/api/v1/trading/backtests")
+def list_backtests():
+ return rows("SELECT id,symbol,fast_window,slow_window,initial_cash,final_equity,return_pct,max_drawdown_pct,trade_count,created FROM backtests ORDER BY created DESC LIMIT 100")
+
+@app.post("/api/v1/trading/analysis")
+async def trading_analysis(x:TradingAnalysisIn):
+ prompt=("Provide an educational, risk-first market scenario analysis using ONLY the market information supplied below. "
+ "Do not invent live prices, news, indicators or events. Do not tell the user to buy, sell or use leverage. "
+ "Separate observed inputs from assumptions. Explain bullish, bearish and neutral scenarios, invalidation conditions, "
+ "missing data, and risk-management questions. State clearly that this is not personalized financial advice.\n"
+ f"Symbol: {x.symbol.upper()}\nTimeframe: {x.timeframe}\nUser-supplied market context:\n{x.market_context}")
+ result=await ask("research",prompt)
+ return {"symbol":x.symbol.upper(),"timeframe":x.timeframe,"analysis":result,"data_source":"user_supplied_context","disclaimer":"Educational scenario analysis only. Not a trading signal, personalized financial advice or a guarantee."}
+
+
+# --- Private single-owner authentication and browser session protection ---
+import base64, hashlib, hmac, secrets, time
+from collections import defaultdict, deque
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
+
+SESSION_COOKIE = "agentforge_session"
+CSRF_COOKIE = "agentforge_csrf"
+LOGIN_ATTEMPTS = defaultdict(deque)
+
+class LoginInput(BaseModel):
+ username: str = Field(min_length=1, max_length=80)
+ password: str = Field(min_length=1, max_length=1024)
+
+def auth_config():
+ secret=os.getenv("SESSION_SECRET","")
+ password=os.getenv("ADMIN_PASSWORD","")
+ salt=os.getenv("ADMIN_PASSWORD_SALT","")
+ if len(secret)<32 or len(password)<14 or len(salt)<16 or any(v.startswith("REPLACE_") for v in (secret,password,salt)):
+  return None
+ return secret.encode(),password,salt.encode()
+
+def ensure_auth_sessions_table():
+ with db() as conn:
+  conn.execute("CREATE TABLE IF NOT EXISTS auth_sessions(session_hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL,revoked_at INTEGER)")
+
+def make_session(secret:bytes):
+ expiry=int(time.time())+60*60*8
+ session_id=secrets.token_urlsafe(32)
+ payload=f"owner:{expiry}:{session_id}"
+ signature=hmac.new(secret,payload.encode(),hashlib.sha256).digest()
+ token=base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")+"."+base64.urlsafe_b64encode(signature).decode().rstrip("=")
+ ensure_auth_sessions_table()
+ session_hash=hashlib.sha256(session_id.encode()).hexdigest()
+ with db() as conn:
+  conn.execute("DELETE FROM auth_sessions WHERE expires_at<?",(int(time.time())-86400,))
+  conn.execute("INSERT INTO auth_sessions(session_hash,expires_at,revoked_at) VALUES(?,?,NULL)",(session_hash,expiry))
+ return token
+
+def valid_session(token:str|None,secret:bytes):
+ if not token or "." not in token: return False
+ try:
+  p,s=token.split(".",1)
+  payload=base64.urlsafe_b64decode(p+"="*((4-len(p)%4)%4)).decode()
+  signature=base64.urlsafe_b64decode(s+"="*((4-len(s)%4)%4))
+  expected=hmac.new(secret,payload.encode(),hashlib.sha256).digest()
+  who,expiry,session_id=payload.split(":",2)
+  expires=int(expiry)
+  if who!="owner" or expires<=int(time.time()) or not hmac.compare_digest(signature,expected):
+   return False
+  session_hash=hashlib.sha256(session_id.encode()).hexdigest()
+  with db() as conn:
+   row=conn.execute("SELECT expires_at,revoked_at FROM auth_sessions WHERE session_hash=?",(session_hash,)).fetchone()
+  return bool(row and row["revoked_at"] is None and int(row["expires_at"])>int(time.time()))
+ except Exception: return False
+
+def revoke_session(token:str|None):
+ if not token or "." not in token: return
+ try:
+  p,_=token.split(".",1)
+  payload=base64.urlsafe_b64decode(p+"="*((4-len(p)%4)%4)).decode()
+  _,_,session_id=payload.split(":",2)
+  session_hash=hashlib.sha256(session_id.encode()).hexdigest()
+  ensure_auth_sessions_table()
+  with db() as conn:
+   conn.execute("UPDATE auth_sessions SET revoked_at=? WHERE session_hash=? AND revoked_at IS NULL",(int(time.time()),session_hash))
+ except Exception:
+  # Logout must still clear browser cookies even if the server-side revoke fails.
+  pass
+
+def cookie_secure(): return os.getenv("COOKIE_SECURE","true").lower()=="true"
+
+@app.post("/api/v1/auth/login")
+def auth_login(data:LoginInput,request:Request,response:Response):
+ cfg=auth_config()
+ if not cfg: raise HTTPException(503,"Authentication is not configured. Set SESSION_SECRET, ADMIN_PASSWORD and ADMIN_PASSWORD_SALT.")
+ secret,password,salt=cfg
+ ip=request.client.host if request.client else "unknown"
+ now=time.time(); attempts=LOGIN_ATTEMPTS[ip]
+ while attempts and now-attempts[0]>900: attempts.popleft()
+ if len(attempts)>=5: raise HTTPException(429,"Too many sign-in attempts. Try again in 15 minutes.")
+ attempts.append(now)
+ candidate=hashlib.pbkdf2_hmac("sha256",data.password.encode(),salt,310000)
+ expected=hashlib.pbkdf2_hmac("sha256",password.encode(),salt,310000)
+ if data.username!="owner" or not hmac.compare_digest(candidate,expected):
+  raise HTTPException(401,"The username or password is incorrect.")
+ attempts.clear()
+ csrf=secrets.token_urlsafe(32)
+ response.set_cookie(SESSION_COOKIE,make_session(secret),httponly=True,secure=cookie_secure(),samesite="strict",max_age=28800,path="/")
+ response.set_cookie(CSRF_COOKIE,csrf,httponly=False,secure=cookie_secure(),samesite="strict",max_age=28800,path="/")
+ return {"authenticated":True,"username":"owner","csrf_token":csrf,"expires_in":28800}
+
+@app.post("/api/v1/auth/logout")
+def auth_logout(request:Request,response:Response):
+ revoke_session(request.cookies.get(SESSION_COOKIE))
+ response.delete_cookie(SESSION_COOKIE,path="/",secure=cookie_secure(),httponly=True,samesite="strict")
+ response.delete_cookie(CSRF_COOKIE,path="/",secure=cookie_secure(),samesite="strict")
+ return {"authenticated":False}
+
+@app.get("/api/v1/auth/me")
+def auth_me(request:Request):
+ cfg=auth_config()
+ if not cfg or not valid_session(request.cookies.get(SESSION_COOKIE),cfg[0]):
+  raise HTTPException(401,"Sign in required.")
+ return {"authenticated":True,"username":"owner"}
+
+@app.middleware("http")
+async def require_private_workspace(request:Request,call_next):
+ path=request.url.path
+ if path=="/health" or path=="/api/v1/auth/login" or path=="/api/v1/auth/me" or path in ("/api/v1/youtube/oauth/callback", "/api/v1/commerce/shopify/oauth/callback", "/api/v1/commerce/public/inquiries", "/api/v1/billing/webhooks/paystack", "/api/v1/billing/webhooks/opay"):
+  return await call_next(request)
+ cfg=auth_config()
+ if not cfg:
+  return JSONResponse(status_code=503,content={"detail":"Private workspace authentication is not configured."})
+ secret=cfg[0]
+ if not await run_in_threadpool(valid_session, request.cookies.get(SESSION_COOKIE), secret):
+  return JSONResponse(status_code=401,content={"detail":"Sign in required."})
+ if request.method not in ("GET","HEAD","OPTIONS"):
+  cookie=request.cookies.get(CSRF_COOKIE,"")
+  header=request.headers.get("x-csrf-token","")
+  if not cookie or not header or not hmac.compare_digest(cookie,header):
+   return JSONResponse(status_code=403,content={"detail":"Security token missing or invalid. Refresh the page and try again."})
+ return await call_next(request)
+
+
+# --- OMONUX automatic paper-trading engine: persistent settings, risk gates and audit ---
+class AutoTradeConfig(BaseModel):
+ mode:str="paper"
+ risk_percent:float=Field(default=1,ge=0.1,le=5)
+ min_confidence:int=Field(default=75,ge=1,le=100)
+ max_open_positions:int=Field(default=2,ge=1,le=2)
+ max_paper_stake_usdt:float=Field(default=20,ge=1,le=20,allow_inf_nan=False)
+ max_daily_loss_percent:float=Field(default=3,gt=0,le=100)
+ cooldown_minutes:int=Field(default=30,ge=0,le=1440)
+ max_trades_per_day:int=Field(default=5,ge=1,le=100)
+ max_notional_percent:float=Field(default=20,gt=0,le=100)
+
+def auto_settings():
+ row=one("SELECT * FROM auto_trade_settings WHERE id=1")
+ if not row:
+  with db() as c: c.execute("INSERT OR IGNORE INTO auto_trade_settings(id,updated) VALUES(1,?)",(stamp(),))
+  row=one("SELECT * FROM auto_trade_settings WHERE id=1")
+ return row
+
+def auto_event(kind,symbol=None,details=None,pnl=None):
+ with db() as c:
+  c.execute("INSERT INTO auto_trade_events VALUES(?,?,?,?,?,?)",(str(uuid.uuid4()),kind,symbol,details,pnl,stamp()))
+
+_paper_position_monitor_lock=asyncio.Lock()
+_paper_quote_failure_last_logged={}
+
+
+async def monitor_paper_positions():
+ """Monitor open paper positions using promptly received public spot quotes.
+
+ Binance ticker/price lacks exchange timestamps, so the monitor cannot
+ certify exchange-side quote freshness. Fail closed on missing/invalid quotes.
+ """
+ async with _paper_position_monitor_lock:
+  positions=rows("""SELECT p.*, r.stop_price AS initial_stop FROM auto_trade_positions p
+                  LEFT JOIN paper_initial_stops r ON r.position_id=p.id ORDER BY p.opened""")
+  if not positions:
+   return {"checked":0,"closed":0,"errors":[]}
+  prices=await fetch_fresh_prices([p["symbol"] for p in positions])
+  closed=0; errors=[]
+  for pos in positions:
+   symbol=pos["symbol"]
+   try:
+    if symbol not in prices:
+     errors.append(symbol)
+     now=asyncio.get_running_loop().time()
+     if now-_paper_quote_failure_last_logged.get(symbol,-1e9)>=300:
+      auto_event("PAPER_MONITOR_ERROR",symbol,"Both public quote sources unavailable; position unchanged; new entries blocked")
+      _paper_quote_failure_last_logged[symbol]=now
+     continue
+    price=prices[symbol]
+    if symbol in _paper_quote_failure_last_logged:
+     del _paper_quote_failure_last_logged[symbol]
+     auto_event("PAPER_MONITOR_RECOVERED",symbol,"Public quote monitoring resumed")
+    # Stop takes priority. Do not trail first and then trigger the same quote.
+    reason=paper_exit_reason(pos["side"],price,float(pos["stop_price"]),float(pos["target_price"]))
+    early_close,estimated_net,estimated_cost=early_profit_decision(
+     side=pos["side"],entry=float(pos["entry_price"]),current=price,
+     quantity=float(pos["quantity"]))
+    if not reason and early_close:
+     reason="EARLY_NET_PROFIT"
+    if reason:
+     # Estimated net after round-trip fees and slippage; paper only.
+     details = (f"{reason}; fast_quote_monitor; simulated_spot_price={price:.8f}; "
+                f"estimated_net_pnl={estimated_net:.6f}; estimated_cost={estimated_cost:.6f}")
+     with db() as conn:
+      deleted = conn.execute("DELETE FROM auto_trade_positions WHERE id=?", (pos["id"],)).rowcount
+      if deleted:
+       conn.execute("DELETE FROM paper_initial_stops WHERE position_id=?", (pos["id"],))
+       conn.execute("INSERT INTO auto_trade_events VALUES(?,?,?,?,?,?)",
+                    (str(uuid.uuid4()), "PAPER_EXIT", symbol, details, estimated_net, stamp()))
+     if deleted:
+      closed += 1
+     continue
+    entry=float(pos["entry_price"]); old_stop=float(pos["stop_price"])
+    initial_stop = pos["initial_stop"]
+    stop_on_risk_side = (pos["side"]=="BUY" and old_stop<entry) or (pos["side"]=="SELL" and old_stop>entry)
+    if initial_stop is not None or stop_on_risk_side:
+     new_stop=trailing_stop(pos["side"],entry,old_stop,price,initial_stop=initial_stop)
+     if new_stop!=old_stop:
+      with db() as conn:
+       updated=conn.execute("UPDATE auto_trade_positions SET stop_price=? WHERE id=? AND stop_price=?",
+                            (new_stop,pos["id"],old_stop)).rowcount
+      if updated:
+       auto_event("PAPER_TRAIL",symbol,f"Fast paper monitor tightened stop {old_stop:.8f} to {new_stop:.8f}")
+   except (ValueError,TypeError,KeyError) as exc:
+    errors.append(symbol)
+    auto_event("PAPER_MONITOR_ERROR",symbol,type(exc).__name__)
+  return {"checked":len(positions),"closed":closed,"errors":errors,"mode":"paper_only"}
+
+async def fast_paper_monitor_scheduler():
+ while True:
+  try:
+   await monitor_paper_positions()
+  except asyncio.CancelledError:
+   raise
+  except Exception as exc:
+   auto_event("PAPER_MONITOR_ERROR",details=type(exc).__name__)
+  await asyncio.sleep(5)
+
+
+async def auto_trade_scheduler():
+ while True:
+  try:
+   if auto_settings()["running"]:
+    await auto_trade_run_once()
+  except Exception as exc:
+   auto_event("SCHEDULER_ERROR",details=str(exc))
+  # Twelve specialist calls are rate-limited to a five-minute automatic cadence.
+  await asyncio.sleep(300)
+
+
+class WorkspaceAssistantRequest(BaseModel):
+ message:str=Field(min_length=1,max_length=2000)
+ confirm:bool=False
+
+@app.post("/api/v1/assistant/command")
+async def workspace_assistant_command(req:WorkspaceAssistantRequest):
+ """Authenticated, allowlisted workspace commands. Never execute live exchange orders."""
+ import re
+ q=req.message.lower().strip()
+ if re.search(r"\b(who|what)\b",q) and re.search(r"\b(agentforge|omonux)\b",q) and re.search(r"\b(created|creator|made|built|founder)\b",q):
+  return {"kind":"result","message":"AgentForge was created by Emmanuel Omonu (Omonux).","data":{"creator":"Emmanuel Omonu","product":"AgentForge"}}
+ if re.search(r"\b(stop|pause|halt)\b.*\b(trad|engine)",q):
+  if not req.confirm:
+   return {"kind":"confirmation","action":"stop_paper","message":"Stop the automatic paper-trading engine? This does not close existing positions."}
+  result=auto_trade_stop()
+  return {"kind":"result","message":"Paper-trading engine stopped.","data":{"running":result["running"]}}
+ if re.search(r"\b(start|enable|resume)\b.*\b(trad|engine)",q):
+  if not req.confirm:
+   return {"kind":"confirmation","action":"start_paper","message":"Start automatic PAPER trading with the existing risk settings? No live exchange orders will be placed."}
+  result=auto_trade_start()
+  return {"kind":"result","message":"Paper-trading engine started with existing risk controls.","data":{"running":result["running"]}}
+ if re.search(r"\b(run|scan|check)\b.*\b(cycle|market|trade)",q):
+  if not req.confirm:
+   return {"kind":"confirmation","action":"run_paper","message":"Run one paper-trading evaluation cycle? This may open a simulated position if approved."}
+  result=await auto_trade_run_once()
+  return {"kind":"result","message":"Paper-trading evaluation finished. Review the audit events and portfolio for the decision.","data":{"actions":result.get("actions",[])}}
+ if re.search(r"\b(trad|crypto|paper|portfolio|position|council|scanner|market|profit|pnl)",q):
+  status=auto_trade_status()
+  portfolio=await auto_paper_portfolio()
+  events=auto_trade_events()
+  recent=events[:3] if isinstance(events,list) else []
+  return {"kind":"result","message":"Omonux Trading is "+("running" if status["running"] else "stopped")+". Mode: paper only. The 12-agent council evaluates qualifying signals from up to 50 scanned markets. The engine does not guarantee trades or profits.","data":{"settings":status["settings"],"running":status["running"],"portfolio":portfolio,"recent_events":recent}}
+ if re.search(r"\b(status|health|overview|workspace)",q):
+  return {"kind":"result","message":"AgentForge workspace is available. I can inspect paper-trading status and portfolio, start/stop the paper engine with your confirmation, run one paper cycle with confirmation, and help navigate rooms. Publishing, payments, secrets and live orders are not enabled through this assistant.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
+ return {"kind":"result","message":"I can check Omonux Trading status and portfolio, start or stop PAPER trading after confirmation, run one paper cycle, or show workspace status. For other rooms, open the relevant section to use its controls. I cannot yet operate every external integration."}
+
+class AutoTradeStrategyInput(BaseModel):
+  prompt:str=Field(default="",max_length=2000)
+
+def get_auto_trade_strategy_prompt():
+  row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
+  return row["prompt"].strip()[:2000] if row and row["prompt"] else ""
+
+def _compiled_strategy():
+  row=one("SELECT compiled_spec FROM auto_trade_strategy WHERE id=1")
+  if not row or not row["compiled_spec"]:
+   return None
+  try:
+   return json.loads(row["compiled_spec"])
+  except (TypeError, ValueError) as exc:
+   raise RuntimeError("Stored prompt strategy is unreadable; new paper entries are blocked.") from exc
+
+@app.get("/api/v1/trading/auto/strategy")
+def auto_trade_strategy_get():
+  row=one("SELECT prompt,compiled_spec,updated FROM auto_trade_strategy WHERE id=1")
+  try:
+   spec=json.loads(row["compiled_spec"]) if row and row["compiled_spec"] else None
+  except (TypeError,ValueError):
+   spec=None
+  return {"prompt":row["prompt"] if row else "","compiled_strategy":spec,"updated":row["updated"] if row else None,"active":bool(spec),"max_length":2000,"scope":"Compiled prompts add entry filters to paper trading only. They cannot override the signal engine, position sizing, stop/target checks, daily limits, or emergency stop."}
+
+@app.put("/api/v1/trading/auto/strategy")
+def auto_trade_strategy_put(x:AutoTradeStrategyInput):
+  prompt=x.prompt.strip()
+  with db() as c:
+   c.execute("INSERT INTO auto_trade_strategy(id,prompt,compiled_spec,updated) VALUES(1,?,NULL,?) ON CONFLICT(id) DO UPDATE SET prompt=excluded.prompt,compiled_spec=NULL,updated=excluded.updated",(prompt,stamp()))
+  return auto_trade_strategy_get()
+
+@app.post("/api/v1/trading/auto/strategy/compile")
+async def auto_trade_strategy_compile(x:AutoTradeStrategyInput):
+  prompt=x.prompt.strip()
+  if not prompt:
+   raise HTTPException(422,"Write a strategy prompt before compiling it.")
+  # Deactivate any previous compiled rules while this new draft is being reviewed.
+  # If compilation fails, the app must not keep trading under a mismatched old prompt.
   with db() as c:
    c.execute("INSERT INTO auto_trade_strategy(id,prompt,compiled_spec,updated) VALUES(1,?,NULL,?) ON CONFLICT(id) DO UPDATE SET prompt=excluded.prompt,compiled_spec=NULL,updated=excluded.updated",(prompt,stamp()))
   compile_request = (
