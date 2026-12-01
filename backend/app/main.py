@@ -62,6 +62,8 @@ async def life(app):
    c.execute("UPDATE auto_trade_settings SET max_paper_stake_usdt=20 WHERE id=1 AND max_paper_stake_usdt=10")
    c.execute("INSERT INTO auto_trade_config_migrations(id,applied) VALUES(?,?)",("stake-cap-20",stamp()))
   c.execute("UPDATE auto_trade_settings SET max_open_positions=MIN(max_open_positions,2) WHERE max_open_positions>2")
+  c.execute("CREATE TABLE IF NOT EXISTS auto_trade_strategy (id INTEGER PRIMARY KEY CHECK(id=1),prompt TEXT NOT NULL DEFAULT '',updated TEXT NOT NULL)")
+  c.execute("INSERT OR IGNORE INTO auto_trade_strategy(id,prompt,updated) VALUES(1,'',?)",(stamp(),))
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_positions(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,side TEXT NOT NULL,quantity REAL NOT NULL,entry_price REAL NOT NULL,stop_price REAL NOT NULL,target_price REAL NOT NULL,opened TEXT NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS paper_initial_stops(position_id TEXT PRIMARY KEY, stop_price DOUBLE PRECISION NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS auto_trade_events(id TEXT PRIMARY KEY,event_type TEXT NOT NULL,symbol TEXT,details TEXT,pnl REAL,created TEXT NOT NULL)")
@@ -938,6 +940,21 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   return {"kind":"result","message":"AgentForge workspace is available. I can inspect paper-trading status and portfolio, start/stop the paper engine with your confirmation, run one paper cycle with confirmation, and help navigate rooms. Publishing, payments, secrets and live orders are not enabled through this assistant.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
  return {"kind":"result","message":"I can check Omonux Trading status and portfolio, start or stop PAPER trading after confirmation, run one paper cycle, or show workspace status. For other rooms, open the relevant section to use its controls. I cannot yet operate every external integration."}
 
+class AutoTradeStrategyInput(BaseModel):
+  prompt:str=Field(default="",max_length=2000)
+
+@app.get("/api/v1/trading/auto/strategy")
+def auto_trade_strategy_get():
+  row=one("SELECT prompt,updated FROM auto_trade_strategy WHERE id=1")
+  return {"prompt":row["prompt"] if row else "","updated":row["updated"] if row else None,"active":bool(row and row["prompt"].strip()),"max_length":2000,"scope":"Advisory paper-strategy context for the 12-agent council. It cannot override deterministic entry filters, position sizing, stops, daily limits, or the emergency stop."}
+
+@app.put("/api/v1/trading/auto/strategy")
+def auto_trade_strategy_put(x:AutoTradeStrategyInput):
+  prompt=x.prompt.strip()
+  with db() as c:
+   c.execute("INSERT INTO auto_trade_strategy(id,prompt,updated) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET prompt=excluded.prompt,updated=excluded.updated",(prompt,stamp()))
+  return auto_trade_strategy_get()
+
 @app.get("/api/v1/trading/auto/status")
 def auto_trade_status():
  settings=auto_settings()
@@ -1191,7 +1208,9 @@ async def auto_trade_run_once():
     continue
    # The AI council is a second approval gate, not an execution authority.
    ai_base,ai_key,ai_model=current_ai_config()
-   council=await run_council(symbol,"30m",cs,signal,ai_base,ai_key,ai_model,timeframe_evidence)
+   strategy_row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
+    strategy_prompt=strategy_row["prompt"] if strategy_row else ""
+    council=await run_council(symbol,"30m",cs,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt)
    # Consume this candle only after the council returns successfully. A provider
    # outage must not permanently suppress a retry for the same completed candle.
    with db() as c:
@@ -1301,7 +1320,9 @@ async def trading_agent_council_scan(x: CouncilScanRequest):
   signal=build_signal(symbol,candles)
   ai_base,ai_key,ai_model=current_ai_config()
   timeframe_evidence=await fetch_council_timeframes(symbol,x.timeframe,candles)
-  result=await run_council(symbol,x.timeframe,candles,signal,ai_base,ai_key,ai_model,timeframe_evidence)
+  strategy_row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
+   strategy_prompt=strategy_row["prompt"] if strategy_row else ""
+   result=await run_council(symbol,x.timeframe,candles,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt)
   return {"technical_signal":signal,"cross_venue_check":{"binance_close":candles[-1]["close"],"bybit_close":bybit_candles[-1]["close"],"price_divergence_percent":round(divergence,6),"passed":True},"council":result}
  except ValueError as exc:
   raise HTTPException(400,str(exc))
