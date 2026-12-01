@@ -6,6 +6,7 @@ from .omonux_challenge import challenge_report
 from .omonux_fast_radar import scan_fast_radar
 from .omonux_profit_protection import trailing_stop
 from .omonux_stake_sizing import adaptive_paper_quantity
+from .omonux_strategy_guard import evaluate_entry_quality, performance_pause
 from .omonux_fast_monitor import fetch_fresh_prices, paper_exit_reason
 from .omonux_early_profit import early_profit_decision
 from .omonux_exchange_market_data import fetch_both_market_candles, fetch_market_candles, fetch_coinbase_research_candles, fetch_live_quote
@@ -1063,11 +1064,13 @@ def auto_trade_diagnostics():
   "ENGINE_STARTED":"Paper engine started",
   "ENGINE_STOPPED":"Paper engine stopped",
   "RISK_CHECK_ERROR":"Open-position risk valuation failed",
+  "PERFORMANCE_GUARD":"Recent cost-adjusted paper results are below break-even; new entries paused",
+  "STRATEGY_FILTER":"Entry skipped by deterministic trend, volume or volatility checks",
  }
  relevant=[{"type":e["event_type"],"symbol":e["symbol"],"reason":e["details"],
             "meaning":reasons.get(e["event_type"],"Trading engine event"),
             "time":e["created"]} for e in events if e["event_type"] in reasons]
- latest=next((e for e in relevant if e["type"] in ("RISK_BLOCK","MARKET_DATA_BLOCK","CYCLE_ERROR","SCHEDULER_ERROR","COUNCIL_DECISION","PAPER_ENTRY")),None)
+ latest=next((e for e in relevant if e["type"] in ("RISK_BLOCK","MARKET_DATA_BLOCK","CYCLE_ERROR","SCHEDULER_ERROR","COUNCIL_DECISION","PAPER_ENTRY","PERFORMANCE_GUARD","STRATEGY_FILTER")),None)
  return {"engine_running":bool(auto_settings()["running"]),
          "emergency_stopped":bool(trading_safety_status()["emergency_stopped"]),
          "latest_outcome":latest,"recent_decisions":relevant[:60],
@@ -1085,6 +1088,14 @@ async def auto_trade_run_once():
  settings=auto_settings()
  if not settings["running"]:
   raise HTTPException(409,"Start the paper trading engine before running a cycle.")
+ latest_start=one("SELECT created FROM auto_trade_events WHERE event_type='ENGINE_STARTED' ORDER BY created DESC LIMIT 1")
+ since=latest_start["created"] if latest_start else ""
+ recent_net_exits=rows("SELECT details,pnl FROM auto_trade_events WHERE event_type='PAPER_EXIT' AND details LIKE ? AND created>? ORDER BY created DESC,id DESC LIMIT 10",("%estimated_net_pnl=%",since))
+ performance_guard=performance_pause(recent_net_exits)
+ if performance_guard:
+  with db() as c: c.execute("UPDATE auto_trade_settings SET running=0,updated=? WHERE id=1",(stamp(),))
+  auto_event("PERFORMANCE_GUARD",details=f"Last {performance_guard['closed_trades']} cost-adjusted exits: net=${performance_guard['net_pnl']:.4f}; profit factor={performance_guard['profit_factor']}. New entries paused; existing positions remain under the quote monitor.")
+  return {"actions":[],"blocked":performance_guard["reason"],"performance_guard":performance_guard,"open_positions":len(rows("SELECT * FROM auto_trade_positions")),"mode":"paper_only"}
  today=datetime.now(timezone.utc).date().isoformat()
  day_events=rows("SELECT * FROM auto_trade_events WHERE created LIKE ?",(today+"%",))
  entries_today=sum(1 for e in day_events if e["event_type"]=="PAPER_ENTRY")
@@ -1168,9 +1179,18 @@ async def auto_trade_run_once():
     auto_event("RISK_BLOCK",symbol,"This market and completed 30-minute candle were already reviewed; waiting for its next candle")
     continue
    council_attempted=True
+   timeframe_evidence=await fetch_council_timeframes(symbol,"30m",cs)
+   quality=evaluate_entry_quality(signal["side"],signal.get("analysis",{}),timeframe_evidence)
+   if not quality["eligible"]:
+    with db() as c:
+     c.execute(
+      "INSERT INTO council_symbol_scan_state(symbol,last_candle_time,updated) VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET last_candle_time=excluded.last_candle_time,updated=excluded.updated",
+      (symbol,candle_time,stamp()),
+     )
+    auto_event("STRATEGY_FILTER",symbol,"Entry skipped: "+"; ".join(quality["reasons"]))
+    continue
    # The AI council is a second approval gate, not an execution authority.
    ai_base,ai_key,ai_model=current_ai_config()
-   timeframe_evidence=await fetch_council_timeframes(symbol,"30m",cs)
    council=await run_council(symbol,"30m",cs,signal,ai_base,ai_key,ai_model,timeframe_evidence)
    # Consume this candle only after the council returns successfully. A provider
    # outage must not permanently suppress a retry for the same completed candle.
