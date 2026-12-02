@@ -25,6 +25,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+from .ai_provider_router import Provider as AIProvider, complete as complete_with_failover, status as ai_provider_status
 load_dotenv()
 DB=Path(os.getenv("DATABASE_PATH","./agentforge.db"))
 BASE=os.getenv("AI_BASE_URL","").rstrip("/")
@@ -181,33 +182,29 @@ def current_ai_config():
  model=secret_or_env("ai_model","AI_MODEL")
  return base,key,model
 
+def backup_ai_config():
+ base=secret_or_env("ai_backup_base_url","AI_BACKUP_BASE_URL").rstrip("/")
+ key=secret_or_env("ai_backup_api_key","AI_BACKUP_API_KEY")
+ model=secret_or_env("ai_backup_model","AI_BACKUP_MODEL")
+ return base,key,model
+
+def ai_provider_pair():
+ base,key,model=current_ai_config()
+ backup_base,backup_key,backup_model=backup_ai_config()
+ primary=AIProvider("Primary AI",base,key,model)
+ backup=AIProvider("Backup AI",backup_base,backup_key,backup_model) if (backup_base or backup_key or backup_model) else None
+ return primary,backup
+
 async def ask(agent,prompt):
  if agent not in AGENTS: raise HTTPException(400,"Unknown agent type.")
- base,key,model=current_ai_config()
- if not (base and key and model): raise HTTPException(503,"AI provider is not configured. Open Connect API and add the AI API key, base URL and model.")
+ primary,backup=ai_provider_pair()
  name,policy=AGENTS[agent]
- try:
-  async with httpx.AsyncClient(timeout=90) as client:
-   r=await client.post(base+"/chat/completions",headers={"Authorization":"Bearer "+key},json={"model":model,"temperature":0.3,"messages":[{"role":"system","content":f"You are {name} in AgentForge. {policy} Be useful, honest and concise."},{"role":"user","content":prompt}]})
-   r.raise_for_status(); return r.json()["choices"][0]["message"]["content"]
- except httpx.HTTPStatusError as e:
-  status=e.response.status_code
-  code=None
-  try:
-   payload=e.response.json()
-   err=payload.get("error",{}) if isinstance(payload,dict) else {}
-   if isinstance(err,dict): code=err.get("code") or err.get("type")
-  except (ValueError,TypeError): pass
-  if status==429:
-   if code=="insufficient_quota": detail="OpenAI API quota exhausted or billing limit reached. Check API billing, project budget and available credits in the OpenAI platform."
-   elif code in ("rate_limit_exceeded","tokens"): detail="OpenAI API rate limit reached. Wait before retrying and check your project rate limits."
-   else: detail="AI provider HTTP 429: quota, billing or rate limit. Check your API account usage and limits."
-   raise HTTPException(502,detail)
-  if status==401: raise HTTPException(502,"AI provider rejected the API key (401). Check Connect API credentials.")
-  if status==403: raise HTTPException(502,"AI provider denied access (403). Check project permissions and model access.")
-  if status==404: raise HTTPException(502,"AI provider model or endpoint not found (404). Check Connect API model and base URL.")
-  raise HTTPException(502,f"AI provider HTTP {status}. Check Connect API settings.")
- except Exception: raise HTTPException(502,"AI provider request failed or returned an invalid response.")
+ messages=[
+  {"role":"system","content":f"You are {name} in AgentForge. {policy} Be useful, honest and concise."},
+  {"role":"user","content":prompt},
+ ]
+ answer,_provider=await complete_with_failover(primary,backup,messages,temperature=0.3,timeout=90)
+ return answer
 @app.get("/health")
 def health():
  ai_settings = {"ai_base_url": "AI_BASE_URL", "ai_api_key": "AI_API_KEY", "ai_model": "AI_MODEL"}
@@ -274,10 +271,14 @@ def workspace_overview():
 
 @app.get("/api/v1/ai/status")
 def ai_status():
- base,key,model=current_ai_config()
- configured=bool(base and key and model)
- provider="OpenAI" if base.startswith("https://api.openai.com") else ("OpenAI-compatible" if base else "Not configured")
- return {"configured":configured,"provider":provider,"model":model if configured else None,"base_url":base if configured else None,"key_present":bool(key)}
+ primary,backup=ai_provider_pair()
+ details=ai_provider_status(primary,backup)
+ configured=primary.configured
+ provider="OpenAI" if primary.base_url.startswith("https://api.openai.com") else ("OpenAI-compatible" if primary.base_url else "Not configured")
+ return {"configured":configured,"provider":provider,"model":primary.model if configured else None,
+         "base_url":primary.base_url if configured else None,"key_present":bool(primary.api_key),
+         "backup_configured":bool(backup and backup.configured),"failover_enabled":bool(backup and backup.configured),
+         "providers":details,"failover_policy":details["policy"]}
 
 @app.post("/api/v1/ai/test")
 async def ai_test():
