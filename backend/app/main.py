@@ -1,4 +1,4 @@
-import os, uuid, asyncio, json
+import os, uuid, asyncio, json, re
 from .omonux_engine import fetch_candles, build_signal, validate_symbol
 from .omonux_forex import router as forex_router
 from .omonux_backtest import backtest_closed_candles
