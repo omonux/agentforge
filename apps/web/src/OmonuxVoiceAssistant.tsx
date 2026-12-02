@@ -212,10 +212,10 @@ export default function OmonuxVoiceAssistant() {
     {error && <p role="alert" style={{ color: "#ffb4a8", marginBottom: 0 }}>{error}</p>}
     <form onSubmit={submit} style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
       <button type="button" className={listening ? "primary" : "secondary"} style={listening ? { background: "#a73543", borderColor: "#d45d6b" } : undefined} onClick={listen} disabled={busy} aria-label={listening ? "Stop listening" : "Speak to AgentForge"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>} {listening ? "Stop" : "Talk"}</button>
-      <input aria-label="Ask AgentForge" placeholder="Ask about your workspace or paper results…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
+      <input aria-label="Ask AgentForge" placeholder="Ask, create a draft, add a lead, or run a task…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
       <button type="submit" className="primary" disabled={busy || !question.trim()}><Send size={15}/> Send</button>
       <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button>
     </form>
-    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Voice uses your browser’s speech features; AI answers need the provider already configured in Connect API. Reports use recorded AgentForge data. The assistant cannot verify sales from an unconnected store or upgrade/deploy its own code.</small>
+    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Voice uses your browser’s speech features. I can read workspace data, create content drafts and CRM records, save workflow drafts, and run AgentForge tasks. Paper actions need confirmation. I do not publish, send external messages, run server shell commands, or place live trades.</small>
   </section>;
 }
