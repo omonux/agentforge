@@ -1,77 +1,221 @@
-import {FormEvent,useEffect,useRef,useState} from "react";
-import {Mic,MicOff,Send,Volume2,VolumeX} from "lucide-react";
-import {API,apiFetch} from "./api";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Check, Mic, MicOff, Send, Volume2, VolumeX } from "lucide-react";
+import { API, apiFetch } from "./api";
 
-const GREETING="Hello! I'm Omonux, your AgentForge assistant. Ask me anything about your workspace.";
-type SpeechWindow=Window & {SpeechRecognition?:any;webkitSpeechRecognition?:any};
+type Turn = { role: "user" | "assistant"; text: string };
+type AssistantReply = {
+  kind?: "result" | "confirmation";
+  action?: string;
+  message?: string;
+  data?: Record<string, any>;
+  detail?: string;
+};
+type SpeechWindow = Window & { SpeechRecognition?: any; webkitSpeechRecognition?: any };
 
-export default function OmonuxVoiceAssistant(){
- const [question,Q]=useState(""),[answer,A]=useState(GREETING),[busy,B]=useState(false),[speaking,S]=useState(false),[listening,L]=useState(false),[error,E]=useState(""),[muted,M]=useState(false);
- const recognition=useRef<any>(null),speech=useRef<SpeechSynthesisUtterance|null>(null);
- const supported=typeof window!=="undefined" && "speechSynthesis" in window;
- useEffect(()=>()=>{recognition.current?.abort();if("speechSynthesis" in window)window.speechSynthesis.cancel()},[]);
- function stop(){if(supported)window.speechSynthesis.cancel();speech.current=null;S(false)}
- function speak(text:string,force=false){
-  if(!supported){E("This browser cannot speak. Try Chrome or Edge.");return}
-  if(muted&&!force)return;
-  stop();
-  const u=new SpeechSynthesisUtterance(text.slice(0,3000));
-  u.lang="en-US";u.rate=0.96;u.pitch=1;
-  const voices=window.speechSynthesis.getVoices();
-  const english=voices.find(v=>v.lang.toLowerCase().startsWith("en"));
-  if(english)u.voice=english;
-  u.onstart=()=>S(true);u.onend=()=>{S(false);speech.current=null};
-  u.onerror=(event)=>{S(false);speech.current=null;if(event.error!=="interrupted"&&event.error!=="canceled")E("Voice playback failed. Check browser sound and try Speak again.")};
-  speech.current=u;window.speechSynthesis.speak(u);
- }
- async function ask(value:string){
-  const prompt=value.trim();if(!prompt||busy)return;
-  Q("");E("");stop();recognition.current?.stop();L(false);B(true);A("Omonux is thinking...");
-  try{
-   const response=await apiFetch(API+"/api/v1/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({agent:"research",title:"Omonux assistant: "+prompt.slice(0,90),prompt:"Respond conversationally and concisely as Omonux, the AgentForge AI assistant. Do not claim you have executed any action or placed trades. User: "+prompt})});
-   const data=await response.json();
-   if(response.status===401){A("Your secure workspace session has expired. Sign in again to continue talking with Omonux.");E("Sign in required. Please refresh the page and sign in to AgentForge again.");return} 
-   if(response.status===403){A("Your security token needs refreshing.");E("Refresh the page to renew your security token, then try again.");return} 
-   if(!response.ok){const detail=typeof data.detail==="string"?data.detail:typeof data.error==="string"?data.error:"The AI request failed.";throw Error(detail)}
-   if(data.status!=="completed"||!data.result)throw Error("AI did not return a completed answer.");
-   const reply=typeof data.result==="string"?data.result:typeof data.result?.content==="string"?data.result.content:JSON.stringify(data.result,null,2);
-   if(!reply||reply==="null")throw Error("AI returned an empty answer.");
-   A(reply);speak(reply);
-  }catch(e){const message=e instanceof Error?e.message:"AI connection failed.";A("I couldn't answer that request.");E(message)}
-  finally{B(false)}
- }
- function submit(e:FormEvent){e.preventDefault();void ask(question)}
- function listen(){
-  if(listening){recognition.current?.stop();L(false);return}
-  const w=window as SpeechWindow;const SR=w.SpeechRecognition||w.webkitSpeechRecognition;
-  if(!SR){E("Microphone speech recognition is not available here. Use Chrome or Edge, or type your question.");return}
-  stop();E("");
-  try{
-   const r=new SR();recognition.current=r;r.lang="en-US";r.continuous=false;r.interimResults=false;
-   r.onstart=()=>L(true);
-   r.onresult=(event:any)=>{const text=Array.from(event.results).map((item:any)=>item[0]?.transcript||"").join(" ").trim();if(text){Q(text);void ask(text)}};
-   r.onerror=(event:any)=>{L(false);E(event.error==="not-allowed"?"Allow microphone access in your browser settings.":"Microphone recognition failed. Try typing instead.")};
-   r.onend=()=>L(false);r.start();
-  }catch{E("Unable to start the microphone.");L(false)}
- }
- return <section aria-label="Omonux conversational voice assistant" style={{display:"flex",alignItems:"center",gap:18,flexWrap:"wrap",padding:20,border:"1px solid rgba(196,155,73,.35)",borderRadius:18,margin:"20px 0",background:"linear-gradient(120deg,rgba(19,27,48,.95),rgba(9,13,27,.95))"}}>
- <style>{`@keyframes omonux-orbit{to{transform:rotate(360deg)}} @keyframes omonux-glow{50%{box-shadow:0 0 35px rgba(245,188,77,.75)}} .omonux-orb{width:94px;height:94px;border-radius:50%;border:3px solid #d7a94d;display:grid;place-items:center;color:#f6ca70;box-shadow:0 0 15px rgba(245,188,77,.3);animation:omonux-orbit 7s linear infinite,omonux-glow 2s ease-in-out infinite} @media(prefers-reduced-motion:reduce){.omonux-orb{animation:none}}`}</style>
- <div className="omonux-orb" aria-hidden="true"><Mic size={38}/></div>
- <div style={{flex:"1 1 280px",minWidth:0}}>
- <strong style={{color:"#f6ca70",fontSize:18}}>OMONUX · Talking AI Assistant</strong>
- <p aria-live="polite" style={{margin:"8px 0",color:"#e5e7eb",whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{answer}</p>
- <small style={{color:"#a9b2c5"}}>{busy?"Thinking…":listening?"Listening…":speaking?"Speaking…":"Ask a question by voice or text"}</small>
- {error&&<p role="alert" style={{color:"#ffb4a8"}}>{error} {error.includes("Sign in required")&&<button type="button" className="secondary" onClick={()=>window.location.reload()}>Return to sign in</button>}</p>}
- <form onSubmit={submit} style={{display:"flex",gap:8,marginTop:12,flexWrap:"wrap"}}>
- <input aria-label="Ask Omonux" placeholder="Ask Omonux a question..." value={question} onChange={e=>Q(e.target.value)} style={{flex:"1 1 180px",minWidth:0,padding:10,borderRadius:8}}/>
- <button type="submit" className="primary" disabled={busy||!question.trim()}><Send size={15}/> Ask</button>
- </form>
- </div>
- <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
- <button type="button" className="primary" onClick={listen} disabled={busy}>{listening?<MicOff size={16}/>:<Mic size={16}/>} {listening?"Stop listening":"Talk"}</button>
- <button type="button" className="secondary" onClick={()=>{M(false);speak(answer,true)}} disabled={!supported||busy}><Volume2 size={16}/> Speak</button>
- <button type="button" className="secondary" onClick={()=>{M(true);stop()}} disabled={!speaking}><VolumeX size={16}/> Stop</button>
- </div>
- {!supported&&<small role="status">Speech playback requires a supported browser.</small>}
- </section>;
+const GREETING = "Good day. I'm AgentForge. Ask me about your workspace, your paper-trading results, or a task you'd like help with.";
+
+function number(value: unknown, digits = 2): string {
+  if (value == null || value === "") return "not available";
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(digits) : "not available";
+}
+
+function formatReport(reply: AssistantReply, prompt: string): string {
+  const lines = [reply.message || "Here is the latest verified workspace information.", `Retrieved: ${new Date().toLocaleString()}`];
+  const data = reply.data || {};
+  const portfolio = data.portfolio;
+  if (portfolio) {
+    const analytics = portfolio.analytics || {};
+    lines.push("", "All-time paper account snapshot:");
+    lines.push(`Engine: ${portfolio.running ? "running" : "stopped"} · Paper mode only`);
+    lines.push(`Equity: $${number(portfolio.equity)} · Realized P&L: $${number(portfolio.realized_pnl)} · Open P&L: $${number(portfolio.unrealized_pnl)}`);
+    if (analytics.closed_trades != null) lines.push(`Closed trades: ${analytics.closed_trades} · Win rate: ${number(analytics.win_rate_percent, 1)}% · Profit factor: ${number(analytics.profit_factor, 2)}`);
+    if (Array.isArray(portfolio.positions) && portfolio.positions.length) {
+      lines.push("Open paper positions:");
+      for (const position of portfolio.positions.slice(0, 5)) {
+        const pnl = position.unrealized_pnl == null ? "mark unavailable" : `${Number(position.unrealized_pnl) >= 0 ? "+" : ""}$${number(position.unrealized_pnl)}`;
+        lines.push(`${position.symbol} ${position.side} · ${pnl}`);
+      }
+    } else {
+      lines.push("There are no open paper positions.");
+    }
+    if (portfolio.notice) lines.push(`Note: ${portfolio.notice}`);
+    if (/\b(this week|past week|last week|today|yesterday)\b/i.test(prompt)) lines.push("This report contains all-time totals; a date-filtered weekly/daily report is not available here yet.");
+  }
+  if (data.running != null && !portfolio) lines.push(`Paper engine: ${data.running ? "running" : "stopped"} · paper mode only.`);
+  if (Array.isArray(data.recent_events) && data.recent_events.length) {
+    lines.push("", "Recent recorded events:");
+    for (const event of data.recent_events.slice(0, 3)) lines.push(`${event.event_type}${event.symbol ? ` · ${event.symbol}` : ""}: ${event.details || "recorded"}`);
+  }
+  if (Array.isArray(data.actions) && data.actions.length) {
+    lines.push("", "Paper-cycle result:");
+    for (const action of data.actions.slice(0, 5)) lines.push(typeof action === "string" ? action : JSON.stringify(action));
+  }
+  if (data.tasks != null || data.agents) {
+    lines.push("", `Workspace status: ${data.tasks ?? "unknown"} saved tasks · ${Array.isArray(data.agents) ? data.agents.length : 0} configured agent types.`);
+  }
+  return lines.join("\n");
+}
+
+export default function OmonuxVoiceAssistant() {
+  const [question, setQuestion] = useState("");
+  const [turns, setTurns] = useState<Turn[]>([{ role: "assistant", text: GREETING }]);
+  const [busy, setBusy] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [error, setError] = useState("");
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [lastReply, setLastReply] = useState(GREETING);
+  const conversationRef = useRef<HTMLDivElement>(null);
+  const recognition = useRef<any>(null);
+  const speech = useRef<SpeechSynthesisUtterance | null>(null);
+  const speechSupported = typeof window !== "undefined" && "speechSynthesis" in window;
+
+  useEffect(() => {
+    if (conversationRef.current) conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
+  }, [turns, busy]);
+  useEffect(() => () => {
+    recognition.current?.abort();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  }, []);
+
+  function stopSpeaking() {
+    if (speechSupported) window.speechSynthesis.cancel();
+    speech.current = null;
+    setSpeaking(false);
+  }
+
+  function speak(text: string) {
+    if (!speechSupported || muted) return;
+    stopSpeaking();
+    const utterance = new SpeechSynthesisUtterance(text.slice(0, 3000));
+    utterance.lang = "en-US";
+    utterance.rate = 0.96;
+    const voice = window.speechSynthesis.getVoices().find(item => item.lang.toLowerCase().startsWith("en"));
+    if (voice) utterance.voice = voice;
+    utterance.onstart = () => setSpeaking(true);
+    utterance.onend = () => { setSpeaking(false); speech.current = null; };
+    utterance.onerror = () => { setSpeaking(false); speech.current = null; };
+    speech.current = utterance;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  async function genericAnswer(prompt: string): Promise<string> {
+    const response = await apiFetch(API + "/api/v1/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        agent: "research",
+        title: "AgentForge assistant: " + prompt.slice(0, 90),
+        prompt: `Answer conversationally as AgentForge. You may explain or prepare a plan, but do not claim to have performed an action, accessed data, made sales, or placed a trade unless the tool result below proves it. If the user asks for account, trade, sales, or publishing figures that were not provided, say that the source is not connected or the data is unavailable. User request: ${prompt}`
+      })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "The AI request failed.");
+    if (result.status !== "completed" || typeof result.result !== "string") throw new Error("The AI did not return a completed answer.");
+    return result.result;
+  }
+
+  async function send(value: string, confirmed = false) {
+    const prompt = value.trim();
+    if (!prompt || busy) return;
+    setQuestion("");
+    setError("");
+    stopSpeaking();
+    recognition.current?.stop();
+    setListening(false);
+    if (!confirmed) setTurns(previous => [...previous, { role: "user", text: prompt }]);
+    setBusy(true);
+    try {
+      const response = await apiFetch(API + "/api/v1/assistant/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: prompt, confirm: confirmed })
+      });
+      const data = await response.json() as AssistantReply;
+      if (response.status === 401) throw new Error("Your workspace session expired. Sign in again to continue.");
+      if (!response.ok) throw new Error(data.detail || "The workspace assistant could not complete that request.");
+      if (data.kind === "confirmation") {
+        setPendingAction(prompt);
+        const message = data.message || "Review this action before confirming.";
+        setLastReply(message);
+        setTurns(previous => [...previous, { role: "assistant", text: message }]);
+        speak(message);
+        return;
+      }
+      setPendingAction(null);
+      let reply: string;
+      const generic = data.message?.startsWith("I can check Omonux Trading status") || data.message?.startsWith("AgentForge workspace is available.");
+      if (/\b(sales|revenue|orders sold|products sold)\b/i.test(prompt) && !data.data) {
+        reply = "I can’t verify sales or revenue yet because this assistant has no connected store-order report. Connect a store with order reporting before using sales figures.";
+      } else if (generic && !data.data) {
+        reply = await genericAnswer(prompt);
+      } else {
+        reply = formatReport(data, prompt);
+      }
+      setLastReply(reply);
+      setTurns(previous => [...previous, { role: "assistant", text: reply }]);
+      speak(reply);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "AgentForge could not answer right now.";
+      setError(message);
+      setLastReply(message);
+      setTurns(previous => [...previous, { role: "assistant", text: message }]);
+      speak(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function listen() {
+    if (listening) { recognition.current?.stop(); setListening(false); return; }
+    const w = window as SpeechWindow;
+    const SpeechRecognition = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRecognition) { setError("Voice input is not available in this browser. Try Chrome or Edge, or type your request."); return; }
+    setError("");
+    stopSpeaking();
+    try {
+      const instance = new SpeechRecognition();
+      recognition.current = instance;
+      instance.lang = "en-US";
+      instance.continuous = false;
+      instance.interimResults = false;
+      instance.onstart = () => setListening(true);
+      instance.onresult = (event: any) => {
+        const transcript = Array.from(event.results).map((item: any) => item[0]?.transcript || "").join(" ").trim();
+        if (transcript) void send(transcript);
+      };
+      instance.onerror = (event: any) => {
+        setListening(false);
+        setError(event.error === "not-allowed" ? "Allow microphone access in your browser settings." : "I couldn't hear that clearly. Try again or type your request.");
+      };
+      instance.onend = () => setListening(false);
+      instance.start();
+    } catch { setError("Could not start the microphone. Check browser permission and try again."); setListening(false); }
+  }
+
+  function submit(event: FormEvent) { event.preventDefault(); void send(question); }
+
+  return <section aria-label="AgentForge voice assistant" style={{ padding: 20, border: "1px solid rgba(196,155,73,.35)", borderRadius: 18, margin: "20px 0", background: "linear-gradient(120deg,rgba(19,27,48,.95),rgba(9,13,27,.95))", color: "#e5e7eb" }}>
+    <style>{`@keyframes af-orbit{to{transform:rotate(360deg)}} @media(prefers-reduced-motion:reduce){.af-assist-orb{animation:none!important}}`}</style>
+    <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 14 }}>
+      <div className="af-assist-orb" aria-hidden="true" style={{ width: 54, height: 54, borderRadius: "50%", border: "2px solid #d7a94d", display: "grid", placeItems: "center", color: "#f6ca70", animation: busy || listening || speaking ? "af-orbit 2s linear infinite" : "none", flex: "0 0 auto" }}><Mic size={24}/></div>
+      <div style={{ flex: 1 }}><strong style={{ color: "#f6ca70", fontSize: 18 }}>AgentForge · Voice Assistant</strong><div aria-live="polite" style={{ color: "#a9b2c5", fontSize: 13, marginTop: 4 }}>{busy ? "Working on your request…" : listening ? "Listening…" : speaking ? "Speaking…" : "Talk or type. I’ll show you before I start a paper-trading action."}</div></div>
+      <button type="button" className="secondary" onClick={() => { setMuted(value => !value); if (!muted) stopSpeaking(); }} aria-label={muted ? "Enable spoken replies" : "Mute spoken replies"}>{muted ? <VolumeX size={17}/> : <Volume2 size={17}/>}</button>
+    </div>
+    <div ref={conversationRef} aria-live="polite" style={{ maxHeight: 290, overflowY: "auto", padding: "12px 14px", borderRadius: 12, background: "rgba(5,9,18,.55)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+      {turns.map((turn, index) => <div key={index} style={{ marginBottom: 12 }}><small style={{ color: turn.role === "assistant" ? "#f6ca70" : "#9aa8bd" }}>{turn.role === "assistant" ? "AGENTFORGE" : "YOU"}</small><div style={{ marginTop: 3 }}>{turn.text}</div></div>)}
+      {busy && <div style={{ color: "#a9b2c5" }}>Preparing a response…</div>}
+    </div>
+    {pendingAction && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}><span style={{ flex: "1 1 220px", color: "#f6ca70", fontSize: 13 }}>This action needs your confirmation.</span><button type="button" className="primary" disabled={busy} onClick={() => void send(pendingAction, true)}><Check size={15}/> Confirm paper action</button><button type="button" className="secondary" onClick={() => { setPendingAction(null); setTurns(previous => [...previous, { role: "assistant", text: "Cancelled. No change was made." }]); }}>Cancel</button></div>}
+    {error && <p role="alert" style={{ color: "#ffb4a8", marginBottom: 0 }}>{error}</p>}
+    <form onSubmit={submit} style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+      <button type="button" className={listening ? "primary" : "secondary"} style={listening ? { background: "#a73543", borderColor: "#d45d6b" } : undefined} onClick={listen} disabled={busy} aria-label={listening ? "Stop listening" : "Speak to AgentForge"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>} {listening ? "Stop" : "Talk"}</button>
+      <input aria-label="Ask AgentForge" placeholder="Ask about your workspace or paper results…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
+      <button type="submit" className="primary" disabled={busy || !question.trim()}><Send size={15}/> Send</button>
+      <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button>
+    </form>
+    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Voice uses your browser’s speech features; AI answers need the provider already configured in Connect API. Reports use recorded AgentForge data. The assistant cannot verify sales from an unconnected store or upgrade/deploy its own code.</small>
+  </section>;
 }
