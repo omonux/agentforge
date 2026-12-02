@@ -21,7 +21,10 @@ SERVICES = [
     {"id":"ai","name":"AI Agent Provider","group":"Core AI","description":"Powers the five specialist agents, research, writing and task execution.","testable":True,"fields":[
         {"name":"ai_api_key","label":"AI API key","kind":"secret","required":True,"help":"OpenAI or an OpenAI-compatible provider key."},
         {"name":"ai_base_url","label":"API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
-        {"name":"ai_model","label":"Chat model","kind":"text","required":True,"help":"The exact model enabled for your API account."}]},
+        {"name":"ai_model","label":"Chat model","kind":"text","required":True,"help":"The exact model enabled for your API account."},
+        {"name":"ai_backup_api_key","label":"Backup AI API key","kind":"secret","required":False,"help":"Your own key from a different AI provider/account. Stored encrypted; add it only if you want failover."},
+        {"name":"ai_backup_base_url","label":"Backup API base URL","kind":"text","required":False,"help":"OpenAI-compatible chat endpoint base, for example https://provider.example/v1."},
+        {"name":"ai_backup_model","label":"Backup chat model","kind":"text","required":False,"help":"Exact model name available to a different provider host."}]},
     {"id":"images","name":"Image AI Studio","group":"Media generation","description":"Creates and stores original images through the OpenAI Images API.","testable":True,"fields":[
         {"name":"image_api_key","label":"Image API key","kind":"secret","required":True,"help":"Can be the same provider key as your AI Agent key; save it here too."},
         {"name":"image_base_url","label":"Image API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
@@ -89,6 +92,7 @@ SERVICES = [
 
 ENV_FALLBACKS = {
     "ai_api_key":"AI_API_KEY","ai_base_url":"AI_BASE_URL","ai_model":"AI_MODEL",
+    "ai_backup_api_key":"AI_BACKUP_API_KEY","ai_backup_base_url":"AI_BACKUP_BASE_URL","ai_backup_model":"AI_BACKUP_MODEL",
     "image_api_key":"IMAGE_API_KEY","image_base_url":"IMAGE_BASE_URL","image_model":"IMAGE_MODEL",
     "replicate_api_token":"VIDEO_API_KEY","replicate_model":"VIDEO_MODEL","replicate_input_json":"VIDEO_INPUT_JSON",
     "youtube_client_id":"YOUTUBE_CLIENT_ID","youtube_client_secret":"YOUTUBE_CLIENT_SECRET",
@@ -189,40 +193,25 @@ async def test_connection(service_id: str):
     email_domain_verified=None
     try:
         if service_id=="ai":
-            base=secret_or_env("ai_base_url","AI_BASE_URL").rstrip("/")
-            key=secret_or_env("ai_api_key","AI_API_KEY")
-            model=secret_or_env("ai_model","AI_MODEL")
-            if not (base and key and model): raise HTTPException(409,"Add the AI API key, base URL and model first.")
-            async with httpx.AsyncClient(timeout=45) as client:
-                response=await client.post(base+"/chat/completions",headers={"Authorization":"Bearer "+key},
-                    json={"model":model,"messages":[{"role":"user","content":"Reply with exactly: AgentForge connection successful."}],"temperature":0})
-            if response.status_code>=400:
-                category = None
-                try:
-                    body = response.json()
-                    err = body.get("error", {}) if isinstance(body, dict) else {}
-                    if isinstance(err, dict):
-                        category = err.get("code") or err.get("type")
-                except (ValueError, TypeError):
-                    pass
-                if response.status_code == 429:
-                    if category == "insufficient_quota":
-                        detail = "OpenAI returned insufficient_quota (429). Check whether this API key belongs to the funded organization and project, and whether its quota is active."
-                    elif category == "rate_limit_exceeded":
-                        detail = "OpenAI returned rate_limit_exceeded (429). Reduce request frequency and check this model's project rate limits."
-                    else:
-                        detail = "OpenAI returned HTTP 429. Check the API key's project, model limits and billing; available organization credits alone do not confirm this key has access."
-                elif response.status_code == 401:
-                    detail = "AI provider rejected this API key (401). Check that the saved Connect API key is current."
-                elif response.status_code == 403:
-                    detail = "AI provider denied access (403). Check API project permissions and model access."
-                elif response.status_code == 404:
-                    detail = "AI provider model or endpoint not found (404). Verify the model and base URL."
-                else:
-                    detail = f"AI provider rejected the connection test (HTTP {response.status_code})."
-                raise HTTPException(502, detail)
-            if not response.json().get("choices"): raise HTTPException(502,"AI provider returned an unexpected response.")
-            message="AI chat request succeeded."
+            from urllib.parse import urlparse
+            from .main import ai_provider_pair
+            from .ai_provider_router import probe
+            primary,backup=ai_provider_pair()
+            if not primary.configured:
+                raise HTTPException(409,"Add the primary AI API key, base URL and model first.")
+            await probe(primary)
+            backup_parts=backup and (backup.base_url or backup.api_key or backup.model)
+            if backup_parts and not backup.configured:
+                raise HTTPException(409,"The backup provider is partially configured. Add its key, base URL and model, or clear all backup fields.")
+            if backup and backup.configured:
+                primary_host=(urlparse(primary.base_url).hostname or "").lower()
+                backup_host=(urlparse(backup.base_url).hostname or "").lower()
+                if not primary_host or not backup_host or primary_host==backup_host:
+                    raise HTTPException(409,"Use a different provider host for the backup so it has an independent service quota.")
+                await probe(backup)
+                message="Primary and backup AI providers both passed their chat-completion checks."
+            else:
+                message="Primary AI provider passed. Backup is not configured, so automatic failover is unavailable."
         elif service_id=="images":
             base=secret_or_env("image_base_url","IMAGE_BASE_URL","https://api.openai.com/v1").rstrip("/")
             key=secret_or_env("image_api_key","IMAGE_API_KEY")
