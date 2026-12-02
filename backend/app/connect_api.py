@@ -21,7 +21,10 @@ SERVICES = [
     {"id":"ai","name":"AI Agent Provider","group":"Core AI","description":"Powers the five specialist agents, research, writing and task execution.","testable":True,"fields":[
         {"name":"ai_api_key","label":"AI API key","kind":"secret","required":True,"help":"OpenAI or an OpenAI-compatible provider key."},
         {"name":"ai_base_url","label":"API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
-        {"name":"ai_model","label":"Chat model","kind":"text","required":True,"help":"The exact model enabled for your API account."}]},
+        {"name":"ai_model","label":"Chat model","kind":"text","required":True,"help":"The exact model enabled for your API account."},
+        {"name":"ai_backup_api_key","label":"Backup AI API key","kind":"secret","required":False,"help":"Your own key from a different AI provider/account. Stored encrypted; add it only if you want failover."},
+        {"name":"ai_backup_base_url","label":"Backup API base URL","kind":"text","required":False,"help":"OpenAI-compatible chat endpoint base, for example https://provider.example/v1."},
+        {"name":"ai_backup_model","label":"Backup chat model","kind":"text","required":False,"help":"Exact model name available to your backup provider."}]},
     {"id":"images","name":"Image AI Studio","group":"Media generation","description":"Creates and stores original images through the OpenAI Images API.","testable":True,"fields":[
         {"name":"image_api_key","label":"Image API key","kind":"secret","required":True,"help":"Can be the same provider key as your AI Agent key; save it here too."},
         {"name":"image_base_url","label":"Image API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
@@ -89,6 +92,7 @@ SERVICES = [
 
 ENV_FALLBACKS = {
     "ai_api_key":"AI_API_KEY","ai_base_url":"AI_BASE_URL","ai_model":"AI_MODEL",
+    "ai_backup_api_key":"AI_BACKUP_API_KEY","ai_backup_base_url":"AI_BACKUP_BASE_URL","ai_backup_model":"AI_BACKUP_MODEL",
     "image_api_key":"IMAGE_API_KEY","image_base_url":"IMAGE_BASE_URL","image_model":"IMAGE_MODEL",
     "replicate_api_token":"VIDEO_API_KEY","replicate_model":"VIDEO_MODEL","replicate_input_json":"VIDEO_INPUT_JSON",
     "youtube_client_id":"YOUTUBE_CLIENT_ID","youtube_client_secret":"YOUTUBE_CLIENT_SECRET",
