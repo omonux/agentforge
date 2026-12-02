@@ -128,7 +128,10 @@ async def complete(primary: Provider, backup: Provider | None, messages: list[di
 
     providers = [primary]
     if backup and backup.configured:
-        providers.append(backup)
+        primary_host = (urlparse(primary.base_url).hostname or "").lower()
+        backup_host = (urlparse(backup.base_url).hostname or "").lower()
+        if primary_host and backup_host and primary_host != backup_host:
+            providers.append(backup)
 
     async with _state_lock:
         cooldowns = { _state_key(p): _states.get(_state_key(p), ProviderState()).cooldown_until for p in providers }
@@ -138,9 +141,11 @@ async def complete(primary: Provider, backup: Provider | None, messages: list[di
         is_backup = index > 0
         remaining = cooldowns.get(_state_key(provider), 0.0) - time.monotonic()
         if remaining > 0:
-            if not is_backup and len(providers) > 1:
+            if not is_backup:
                 first_error = ProviderFailure(provider, f"provider is cooling down for about {int(remaining) + 1}s", True, 0)
-                continue
+                if len(providers) > 1:
+                    continue
+                raise HTTPException(502, f"{provider.label}: {first_error.message}; configure an independent backup provider to keep requests available.")
             if is_backup:
                 raise HTTPException(502, f"Primary {first_error.message if first_error else 'provider unavailable'}; backup is cooling down for about {int(remaining) + 1}s.")
 
@@ -200,6 +205,7 @@ def status(primary: Provider, backup: Provider | None) -> dict:
     return {
         "primary": primary_info,
         "backup": backup_info,
-        "failover_enabled": bool(backup and backup.configured),
+        "failover_enabled": bool(backup and backup.configured and primary.base_url and backup.base_url and
+                                 (urlparse(primary.base_url).hostname or "").lower() != (urlparse(backup.base_url).hostname or "").lower()),
         "policy": "Backup is attempted once only after a transient primary failure; throttled providers cool down for 60 seconds.",
     }
