@@ -908,15 +908,25 @@ async def generate_copy(product_id: str):
     facts["description"]=(facts["description"] or "")[:3000]
     facts["source_url"]=(facts["source_url"] or "")[:500]
     from .main import ask
-    prompt=("Write original marketplace listing copy using only the supplied facts. Do not invent specifications, certifications, stock, shipping promises, warranties, discounts, or reviews. "
-            "Return valid JSON with keys title, description, promo_caption. Keep title under 110 characters and promo_caption under 500 characters. "
-            "If facts are insufficient, mark those details as not provided instead of guessing.\nFACTS:\n"+json.dumps(facts,ensure_ascii=False))
+    prompt=("Create a practical, channel-ready marketing kit using only the supplied facts. Do not invent specifications, certifications, stock, shipping promises, warranties, discounts, reviews, results, or customer testimonials. "
+            "Return one valid JSON object with string keys: title, description, promo_caption, tiktok_script, instagram_caption, facebook_post, youtube_short_script, hashtags, call_to_action. "
+            "Keep title under 110 characters, promo_caption under 500, each social caption under 900, hashtags under 300, and each short-video script under 1200 characters. "
+            "Make scripts easy to record, with a hook, a few factual points, and a call to action. Use neutral wording when product details are missing. Do not promise sales, profit, health outcomes, or other guaranteed results. "
+            "The assets are drafts for a human to review; do not claim they were posted.\nFACTS:\n"+json.dumps(facts,ensure_ascii=False))
     raw=await ask("sales",prompt)
     try:
         clean=raw.strip()
         if clean.startswith("```"): clean=clean.strip("`").removeprefix("json").strip()
         content=json.loads(clean)
-        if not all(isinstance(content.get(k),str) for k in ("title","description","promo_caption")): raise ValueError()
+        required = ("title", "description", "promo_caption")
+        optional = ("tiktok_script", "instagram_caption", "facebook_post", "youtube_short_script", "hashtags", "call_to_action")
+        if not all(isinstance(content.get(k),str) for k in required): raise ValueError()
+        for key in optional:
+            if not isinstance(content.get(key),str): content[key] = ""
+        limits = {"title": 110, "description": 5000, "promo_caption": 500, "tiktok_script": 1200,
+                  "instagram_caption": 900, "facebook_post": 900, "youtube_short_script": 1200,
+                  "hashtags": 300, "call_to_action": 240}
+        if any(len(content[key]) > limit for key, limit in limits.items()): raise ValueError()
     except (ValueError,TypeError): raise HTTPException(502,"AI returned listing copy in an unexpected format. Try again.")
     with commerce_db() as conn: conn.execute("UPDATE commerce_products SET copy_json=?,updated=? WHERE id=?",(json.dumps(content),stamp(),product_id))
     event("copy_generated",f"Generated listing copy for {row['title']}.",product_id)
