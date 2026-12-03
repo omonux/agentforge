@@ -51,10 +51,35 @@ function formatReport(reply: AssistantReply, prompt: string): string {
     lines.push("", "Paper-cycle result:");
     for (const action of data.actions.slice(0, 5)) lines.push(typeof action === "string" ? action : JSON.stringify(action));
   }
-  if (data.tasks != null || data.agents) {
-    lines.push("", `Workspace status: ${data.tasks ?? "unknown"} saved tasks · ${Array.isArray(data.agents) ? data.agents.length : 0} configured agent types.`);
+  if (Array.isArray(data.tasks)) {
+    lines.push("", "Saved tasks (" + data.tasks.length + "):");
+    for (const task of data.tasks.slice(0, 5)) {
+      if (task && typeof task === "object") {
+        const title = typeof task.title === "string" && task.title.trim() ? task.title : "Untitled task";
+        const status = typeof task.status === "string" && task.status.trim() ? task.status : "status unavailable";
+        lines.push("• " + title + " — " + status);
+      } else if (typeof task === "string" && task.trim()) {
+        lines.push("• " + task);
+      }
+    }
+    if (data.tasks.length > 5) lines.push("…and " + (data.tasks.length - 5) + " more.");
+  } else if (Number.isFinite(data.tasks)) {
+    lines.push("", "Saved tasks: " + data.tasks + ".");
   }
-  return lines.join("\n");
+  if (Array.isArray(data.agents)) {
+    const names = data.agents
+      .map((agent: unknown) => typeof agent === "string" ? agent : agent && typeof agent === "object" && "name" in agent && typeof agent.name === "string" ? agent.name : "")
+      .filter(Boolean);
+    lines.push("", names.length ? "Configured agent types: " + names.join(", ") + "." : "No configured agent types were returned.");
+  }
+  if (data.counts && typeof data.counts === "object") {
+    const counts = data.counts as Record<string, unknown>;
+    const labels: Array<[string, string]> = [["tasks", "tasks"], ["leads", "leads"], ["support_tickets", "support tickets"], ["content_items", "content drafts"]];
+    const summary = labels
+      .filter(([key]) => Number.isFinite(counts[key]))
+      .map(([key, label]) => String(counts[key]) + " " + label);
+    if (summary.length) lines.push("", "Workspace records: " + summary.join(" · ") + ".");
+  }  return lines.join("\n");
 }
 
 export default function OmonuxVoiceAssistant() {
