@@ -16,7 +16,7 @@ from .omonux_live_books import scan_live_books
 from .omonux_council import run_council
 from .omonux_research import router as omonux_research_router
 from .omonux_market_intelligence import router as market_intelligence_router
-from .admin_console import router as admin_console_router
+from . import admin_console
 from pathlib import Path
 from .database import connect as connect_database, integrity_error_types, is_postgres
 from datetime import datetime, timezone
@@ -96,6 +96,7 @@ def db():
  return connect_database(DB)
 @asynccontextmanager
 async def life(app):
+ admin_console.DB = DB
  await run_in_threadpool(ensure_auth_sessions_table)
  with db() as c:
   c.execute("CREATE TABLE IF NOT EXISTS integration_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated TEXT NOT NULL)")
@@ -223,7 +224,7 @@ async def life(app):
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
 app.include_router(omonux_research_router)
 app.include_router(market_intelligence_router)
-app.include_router(admin_console_router)
+app.include_router(admin_console.router)
 app.include_router(forex_router)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in os.getenv("CORS_ORIGINS","http://localhost:5173").split(",")],allow_methods=["*"],allow_headers=["*"],allow_credentials=True)
 class Task(BaseModel):
