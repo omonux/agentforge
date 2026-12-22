@@ -1290,6 +1290,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   return _create_agent_orchestration_response(req.message)
  if is_brand_identity_question(req.message):
   return brand_identity_response()
+ # Explicit current/website research bypasses the general action planner and
+ # trading/status keyword router. It must always enter the live source pipeline.
+ if is_web_research_request(req.message):
+  return await run_web_research(req.message)
  # Read-only progress requests have no creation verb and are handled separately.
  if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent)\b",q):
   recent = list_agent_orchestrations(db, limit=10)
@@ -1344,6 +1348,8 @@ def research_web_provider_status():
    "brave_search": bool(secret_or_env("brave_search_api_key", "BRAVE_SEARCH_API_KEY")),
    "serper": bool(secret_or_env("serper_api_key", "SERPER_API_KEY")),
    "duckduckgo_fallback": True,
+   "bing_rss_free": True,
+   "google_news_rss_free": True,
   },
   "public_page_reading": True,
   "limits": {"max_sources": 8, "max_direct_urls": 3, "max_pages_read_per_request": 4},
