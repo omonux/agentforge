@@ -650,3 +650,61 @@ def test_fetch_page_retries_transient_http_status_then_reads_content(monkeypatch
     assert result["http_status"] == 200
     assert result["fetch_attempts"] == 2
     assert "OpenAI" in result["page_text"]
+
+
+
+def test_research_http_502_preserves_only_safe_diagnostics(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    unsafe_diagnostics = {
+        "request_id": "req-safe-123",
+        "urls_discovered": [
+            "https://example.org/a?api_key=SECRET-KEY",
+            "http://192.168.1.10/internal",
+            "https://example.net/c",
+        ],
+        "urls_opened": ["https://example.org/a?token=PRIVATE-TOKEN"],
+        "relevant_sources_verified": 0,
+        "page_fetches": [
+            {"status": "website_blocked_or_access_restricted", "failure_reason": "website_blocked_or_access_restricted", "http_status": 403, "attempts": 1, "url": "https://example.org/a?token=PRIVATE-TOKEN"},
+            {"status": "dns_error", "failure_reason": "dns_error", "http_status": None, "attempts": 0, "url": "http://192.168.1.10/internal"},
+            {"status": "timeout", "failure_reason": "timeout", "http_status": 504, "attempts": 2, "headers": {"Authorization": "Bearer DO-NOT-LEAK"}},
+        ],
+        "providers": {
+            "DuckDuckGo": {"status": "error", "failure_reason": "timeout", "error": "https://user:password@example.org/?api_key=SECRET-KEY"},
+        },
+        "provider_errors": ["Authorization: Bearer DO-NOT-LEAK"],
+        "request_headers": {"X-API-Key": "DO-NOT-LEAK"},
+    }
+
+    async def failed_research(*args, **kwargs):
+        raise web_research.WebResearchUnavailable(
+            "AgentForge found search results, but could not verify any relevant page content.",
+            diagnostics=unsafe_diagnostics,
+        )
+
+    monkeypatch.setattr(main, "search_and_read_web", failed_research)
+    monkeypatch.setattr(main, "secret_or_env", lambda *args: "")
+    monkeypatch.setattr(main, "DB", tmp_path / "research-http-error.db")
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/research/web", json={"query": "latest NVIDIA AI news"})
+    assert response.status_code == 502
+    body = response.json()
+    assert body["detail"]["message"].startswith("AgentForge found search results")
+    diagnostics = body["detail"]["diagnostics"]
+    assert diagnostics["request_id"] == "req-safe-123"
+    assert diagnostics["urls_discovered"] == 3
+    assert diagnostics["urls_attempted"] == 2
+    assert diagnostics["urls_successfully_opened"] == 1
+    assert diagnostics["urls_verified"] == 0
+    assert diagnostics["failures"] == [
+        {"category": "website_blocked_or_access_restricted", "http_status": 403},
+        {"category": "dns_error", "http_status": None},
+        {"category": "timeout", "http_status": 504},
+    ]
+    assert diagnostics["provider_failures"] == [{"provider": "DuckDuckGo", "category": "timeout"}]
+    serialized = response.text
+    for forbidden in ("SECRET-KEY", "PRIVATE-TOKEN", "192.168.1.10", "DO-NOT-LEAK", "password@example.org", "Authorization"):
+        assert forbidden not in serialized
