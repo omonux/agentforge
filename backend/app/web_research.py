@@ -52,6 +52,28 @@ def is_web_research_request(message: str) -> bool:
     return bool(explicit_web or research_verbs or url_present)
 
 
+def is_explicit_web_request(message: str) -> bool:
+    """Strong browse directive for non-research specialists; avoids duplicate orchestrator searches."""
+    text = (message or "").strip().lower()
+    return bool(
+        re.search(
+            r"\b(search (?:the )?web|browse (?:the )?web|search online|look (?:this )?up online|"
+            r"visit (?:this )?website|go to (?:this )?website|open (?:this )?url|"
+            r"read (?:this )?website|check (?:this )?website|fetch (?:this )?page|"
+            r"open this link|use online sources|use web sources)\b",
+            text,
+        )
+        or re.search(r"https?://[^\s<>]+", text)
+    )
+
+
+def requires_live_web(agent: str, message: str) -> bool:
+    """Research always uses sources when relevant; other specialists browse only on explicit request."""
+    if agent == "research":
+        return is_web_research_request(message)
+    return is_explicit_web_request(message)
+
+
 def _valid_http_url(value: str) -> str | None:
     try:
         parsed = urlparse((value or "").strip())
