@@ -6,13 +6,11 @@ for live broker prices.
 """
 from __future__ import annotations
 
-import asyncio
 import math
 import os
 import time
-from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -31,23 +29,23 @@ _PROVIDER_ORDER = (
 # capabilities are deliberately explicit: reference/macro data never masquerades
 # as tick-level FX quotes. Keyed services remain optional.
 PROVIDERS = [
-    {"id":"binance","name":"Binance Spot","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume","order_book"],"key_env":None,"adapter":True},
+    {"id":"binance","name":"Binance Spot","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv"],"key_env":None,"adapter":True},
     {"id":"bybit","name":"Bybit Spot","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume","order_book"],"key_env":None,"adapter":True},
-    {"id":"coinbase","name":"Coinbase Exchange","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
-    {"id":"kraken","name":"Kraken","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
+    {"id":"coinbase","name":"Coinbase Exchange","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv"],"key_env":None,"adapter":True},
+    {"id":"kraken","name":"Kraken","class":"exchange","markets":["crypto"],"capabilities":["last_price"],"key_env":None,"adapter":True},
     {"id":"okx","name":"OKX","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume","order_book"],"key_env":None,"adapter":True},
-    {"id":"gateio","name":"Gate.io","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
-    {"id":"kucoin","name":"KuCoin","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
-    {"id":"bitget","name":"Bitget","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
-    {"id":"coingecko","name":"CoinGecko","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
+    {"id":"gateio","name":"Gate.io","class":"exchange","markets":["crypto"],"capabilities":["last_price"],"key_env":None,"adapter":True},
+    {"id":"kucoin","name":"KuCoin","class":"exchange","markets":["crypto"],"capabilities":["last_price"],"key_env":None,"adapter":True},
+    {"id":"bitget","name":"Bitget","class":"exchange","markets":["crypto"],"capabilities":["last_price"],"key_env":None,"adapter":True},
+    {"id":"coingecko","name":"CoinGecko","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price"],"key_env":None,"adapter":True},
     {"id":"coincap","name":"CoinCap","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
     {"id":"coinpaprika","name":"CoinPaprika","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
     {"id":"coinlore","name":"CoinLore","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
-    {"id":"cryptocompare","name":"CryptoCompare","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","volume"],"key_env":"CRYPTOCOMPARE_API_KEY","adapter":False},
+    {"id":"cryptocompare","name":"CryptoCompare","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price"],"key_env":"CRYPTOCOMPARE_API_KEY","adapter":False},
     {"id":"coinmarketcap","name":"CoinMarketCap","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":"COINMARKETCAP_API_KEY","adapter":False},
-    {"id":"finnhub","name":"Finnhub","class":"market_data","markets":["forex"],"capabilities":["forex_rate","market_news"],"key_env":"FINNHUB_API_KEY","adapter":True},
-    {"id":"twelvedata","name":"Twelve Data","class":"market_data","markets":["forex","crypto"],"capabilities":["forex_rate","ohlcv"],"key_env":"TWELVEDATA_API_KEY","adapter":True},
-    {"id":"alphavantage","name":"Alpha Vantage","class":"market_data","markets":["forex","crypto"],"capabilities":["forex_reference","ohlcv","technical_indicators"],"key_env":"ALPHAVANTAGE_API_KEY","adapter":True},
+    {"id":"finnhub","name":"Finnhub","class":"market_data","markets":["forex"],"capabilities":["forex_rate"],"key_env":"FINNHUB_API_KEY","adapter":True},
+    {"id":"twelvedata","name":"Twelve Data","class":"market_data","markets":["forex","crypto"],"capabilities":["forex_rate"],"key_env":"TWELVEDATA_API_KEY","adapter":True},
+    {"id":"alphavantage","name":"Alpha Vantage","class":"market_data","markets":["forex","crypto"],"capabilities":["forex_reference"],"key_env":"ALPHAVANTAGE_API_KEY","adapter":True},
     {"id":"frankfurter","name":"Frankfurter / ECB reference","class":"reference","markets":["forex"],"capabilities":["daily_reference_fx"],"key_env":None,"adapter":True},
     {"id":"ecb","name":"European Central Bank Data","class":"reference","markets":["forex","macro"],"capabilities":["daily_reference_fx","macro"],"key_env":None,"adapter":False},
     {"id":"fred","name":"FRED","class":"macro","markets":["macro"],"capabilities":["economic_indicators"],"key_env":"FRED_API_KEY","adapter":False},
@@ -212,9 +210,11 @@ async def get_market_quote(symbol: str) -> dict[str, Any]:
                 "symbol": symbol.strip().upper(), "market": market, "base": base, "quote": quote,
                 "price": price, "source": provider, "source_name": config["name"],
                 "observed_at": datetime.now(timezone.utc).isoformat(),
+                "quote_basis": ("USD reference proxy; requested quote was USDT" if quote == "USDT" and config["class"] == "aggregator" else quote),
+                "data_type": ("daily_reference_rate" if provider == "frankfurter" else "provider_price_snapshot"),
                 "attempted_sources": attempted, "skipped_sources": skipped,
                 "failover_used": len(attempted) > 1,
-                "notice": "Read-only market observation. Not a broker quote, executable price, or trade authorization.",
+                "notice": ("Daily reference FX rate; not an intraday broker quote." if provider == "frankfurter" else "Read-only market observation. Not a broker bid/ask quote, executable price, or trade authorization."),
             }
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as exc:
             _record_failure(provider, exc)
