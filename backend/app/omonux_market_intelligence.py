@@ -162,7 +162,7 @@ async def _provider_quote(provider: str, base: str, quote: str) -> float:
     if provider == "finnhub":
         key = os.getenv("FINNHUB_API_KEY", "").strip()
         if not key: raise ValueError("FINNHUB_API_KEY is not configured")
-        data = await _json("https://finnhub.io/api/v1/forex/rate", {"base":base," to":quote,"token":key})
+        data = await _json("https://finnhub.io/api/v1/forex/rate", {"base":base,"to":quote,"token":key})
         return _positive(data["quote"])
     if provider == "twelvedata":
         key = os.getenv("TWELVEDATA_API_KEY", "").strip()
