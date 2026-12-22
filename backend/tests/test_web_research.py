@@ -64,6 +64,24 @@ def test_research_relevance_filter_rejects_search_portals_and_unrelated_results(
     }, "latest NVIDIA AI news")
 
 
+def test_research_relevance_understands_common_ai_term_aliases():
+    query = "latest NVIDIA AI news"
+    assert web_research._matches_research_query({
+        "title": "NVIDIA artificial intelligence platform announcement",
+        "url": "https://example.com/nvidia-platform",
+        "snippet": "New artificial intelligence systems for developers",
+    }, query)
+    assert web_research._matches_page_content({
+        "title": "NVIDIA AI research",
+        "url": "https://example.com/nvidia-ai",
+        "page_text": (
+            "NVIDIA announced a new artificial intelligence platform for developers. "
+            "The platform includes model training tools, accelerated computing and "
+            "software for building and deploying production AI applications. "
+        ) * 3,
+    }, query)
+
+
 def test_research_relevance_requires_multiple_concepts_for_multi_term_queries():
     query = "latest NVIDIA AI news"
     assert not web_research._matches_research_query({
