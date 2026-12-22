@@ -32,3 +32,11 @@ def test_admin_routes_require_owner_session(tmp_path, monkeypatch):
         assert data["capabilities"]["secret_readback"] is False
         assert data["capabilities"]["live_financial_execution"] is False
         assert client.get("/api/v1/admin/audit").status_code == 200
+
+        assistant = client.post("/api/v1/assistant/command", json={
+            "message": "Show the admin overview and list integrations"
+        })
+        assert assistant.status_code == 200
+        assert assistant.json()["kind"] == "result"
+        assert assistant.json()["data"]["authority"] == "authenticated_owner_session"
+        assert assistant.json()["data"]["capabilities"]["secret_readback"] is False
