@@ -210,8 +210,8 @@ class NeonDemoJournal:
         if not account_id:
             raise ValueError("Account required")
         with self._connection() as conn:
-            rows = conn.execute("""SELECT idempotency_key,signal_id,status,created_at,updated_at
-                FROM mt5_demo_orders WHERE account_id=%s
+            rows = conn.execute("""SELECT idempotency_key,signal_id,status,created_at,updated_at,
+                broker_ticket,broker_order_ticket FROM mt5_demo_orders WHERE account_id=%s
                 AND status IN ('RESERVED','SUBMITTING','UNKNOWN','ACKNOWLEDGED')
                 ORDER BY created_at LIMIT 100""", (account_id,)).fetchall()
         return [{"idempotency_key":str(r[0]),"signal_id":r[1],
