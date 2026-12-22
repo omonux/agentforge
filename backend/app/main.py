@@ -1370,7 +1370,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  if is_brand_identity_question(req.message):
   return brand_identity_response()
  # Route explicit owner-admin inspection requests to the verified read-only admin tools.
- if re.search(r"\\b(admin|administration|owner console|workspace inventory|integrations)\\b",q) and re.search(r"\\b(show|check|get|list|inspect|audit|overview|status)\\b",q):
+ if re.search(r"\b(admin|administration|owner console|workspace inventory|integrations)\b",q) and re.search(r"\b(show|check|get|list|inspect|audit|overview|status)\b",q):
   snapshot=admin_console.admin_overview()
   return {"kind":"result","message":"Owner admin overview retrieved from the authenticated workspace. Integration names are visible; credential values remain protected.","data":snapshot}
  # Internal workspace status and orchestration progress take precedence over
