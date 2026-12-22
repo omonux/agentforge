@@ -168,17 +168,32 @@ def test_research_specialist_dispatches_to_web_research(monkeypatch):
     assert calls == [("Investigate current international SaaS pricing", "research")]
 
 
-def test_other_specialists_can_research_sources_for_their_tasks(monkeypatch):
+def test_non_research_specialist_does_not_repeat_orchestration_research(monkeypatch):
     calls = []
 
     async def fake_web(query, urls=None, max_sources=6, agent="research"):
         calls.append((query, agent))
         return {"message": "Web-grounded specialist response."}
 
+    async def fake_model(agent, prompt):
+        return "Sales strategy based on the verified Research dependency."
+
     monkeypatch.setattr(main, "run_web_research", fake_web)
-    response = asyncio.run(main.ask("sales", "Research current B2B SaaS competitors and pricing"))
-    assert response == "Web-grounded specialist response."
-    assert calls == [("Research current B2B SaaS competitors and pricing", "sales")]
+    monkeypatch.setattr(main, "ask_model", fake_model)
+    prompt = (
+        "Build a B2B sales plan. Use the Research agent's verified findings. "
+        "Original objective: Research the current Nigerian market and report current status."
+    )
+    response = asyncio.run(main.ask("sales", prompt))
+    assert response == "Sales strategy based on the verified Research dependency."
+    assert calls == []
+
+
+def test_non_research_specialist_browses_when_explicitly_asked():
+    assert web_research.requires_live_web("sales", "Search the web for current B2B SaaS competitor pricing")
+    assert web_research.requires_live_web("content", "Create a news video and browse the web for today's official headlines")
+    assert web_research.requires_live_web("support", "Read this website https://example.com/support")
+    assert not web_research.requires_live_web("sales", "Use the Research agent's findings to prepare a sales plan")
 
 
 def test_connect_api_exposes_optional_independent_search_providers(tmp_path, monkeypatch):
