@@ -58,20 +58,23 @@ BRAND_IDENTITY_ANSWER = (
 
 
 def is_brand_identity_question(message: str) -> bool:
- """Recognize questions about AgentForge's own creator, not questions about other companies."""
+ """Match a direct creator/provider question, never unrelated words scattered through a task."""
  text = " ".join((message or "").strip().lower().split())
  if not text:
   return False
- asks_identity = re.search(
-  r"\b(who|whose|which|what|are|is|was|were|tell me|name)\b", text
+ direct_creator_question = re.search(
+  r"\bwho\s+(?:(?:exactly)\s+)?(?:created?|built|made|developed|founded)\s+(?:agentforge|you|yourself|it)\b",
+  text,
  )
- identity_terms = re.search(
-  r"\b(created?|built|made|developed|founded|founder|creator|developer|behind)\b", text
+ direct_creator_role_question = re.search(
+  r"\b(?:who|what)\s+(?:is\s+)?(?:the\s+)?(?:creator|founder|developer)\s+(?:of|behind)\s+(?:agentforge|you)\b",
+  text,
  )
- about_agentforge = re.search(
-  r"\b(agentforge|you|your|yourself|it|this|this ai|this assistant|this app|this platform|this product)\b", text
+ direct_provider_question = re.search(
+  r"\b(?:are|is|was|were)\s+(?:you|agentforge|it)\s+(?:created|built|made|developed)\s+by\b",
+  text,
  )
- return bool(asks_identity and identity_terms and about_agentforge)
+ return bool(direct_creator_question or direct_creator_role_question or direct_provider_question)
 
 
 def brand_identity_response() -> dict:
