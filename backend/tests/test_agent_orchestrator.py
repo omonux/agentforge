@@ -90,17 +90,21 @@ def test_multi_agent_request_creates_and_executes_five_dependent_tasks(tmp_path,
         assert "research:" in progress.json()["message"]
 
 
-def test_workspace_status_question_does_not_create_orchestration(tmp_path, monkeypatch):
+def test_workspace_status_question_does_not_create_orchestration_or_web_search(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB", tmp_path / "agent-status.db")
 
     async def unexpected_ask(*args, **kwargs):
         raise AssertionError("A simple status request should not invoke the model planner.")
 
+    async def unexpected_web_research(*args, **kwargs):
+        raise AssertionError("A workspace status request must read internal records, not public-web search.")
+
     monkeypatch.setattr(main, "ask", unexpected_ask)
+    monkeypatch.setattr(main, "run_web_research", unexpected_web_research)
     with TestClient(main.app) as client:
         login(client, monkeypatch)
         response = client.post("/api/v1/assistant/command", json={
-            "message": "Show AgentForge workspace status."
+            "message": "What is the current AgentForge workspace status?"
         })
         assert response.status_code == 200
         assert "workspace is available" in response.json()["message"].lower()
