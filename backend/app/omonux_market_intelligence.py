@@ -55,7 +55,8 @@ _PROVIDER = {p["id"]: p for p in PROVIDERS}
 
 def _market(symbol: str) -> tuple[str, str, str]:
     value = symbol.strip().upper().replace("/", "").replace("-", "").replace("_", "")
-    if len(value) == 6 and value.isalpha():
+    currencies = {"USD","EUR","GBP","JPY","CHF","CAD","AUD","NZD","CNY","HKD","SGD","SEK","NOK","MXN","ZAR","TRY","PLN"}
+    if len(value) == 6 and value[:3] in currencies and value[3:] in currencies:
         return "forex", value[:3], value[3:]
     if value.endswith("USDT") and len(value) > 4:
         return "crypto", value[:-4], "USDT"
