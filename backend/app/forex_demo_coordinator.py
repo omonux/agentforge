@@ -38,7 +38,7 @@ async def execute_reserved_demo_once(*, account_id: str, signal_id: str,
     one-time human approval, and validate TP direction and broker stops.
     A lost broker response becomes UNKNOWN and is NEVER retried here.
     """
-    from .tickerall_demo_transport import submit_demo_market_order, BrokerUnavailable
+    from .tickerall_demo_transport import submit_demo_market_order, BrokerUnavailable, OrderNotSent
     from .forex_demo_risk import RiskRejected
     if symbol != evidence.symbol or side != evidence.side:
         raise RiskRejected("Broker symbol or side differs from verified risk evidence")
@@ -70,6 +70,10 @@ async def execute_reserved_demo_once(*, account_id: str, signal_id: str,
             account_id, symbol=symbol, side=side, volume=volume,
             stop_loss=stop_loss, take_profit=take_profit,
             idempotency_key=reservation.reservation_key)
+    except OrderNotSent:
+        # Nothing reached the broker, so this must not block later signals.
+        journal.transition(reservation.reservation_key, "SUBMITTING", "REJECTED")
+        raise
     except Exception:
         # Even a transport error can mean broker execution succeeded.
         # Preserve UNKNOWN to prevent a second order without reconciliation.

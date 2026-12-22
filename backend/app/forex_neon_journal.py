@@ -105,6 +105,7 @@ class NeonDemoJournal:
 
     def transition(self, key: str, expected: str, target: str) -> None:
         allowed = {("RESERVED","SUBMITTING"),("RESERVED","REJECTED"),
+                   ("SUBMITTING","REJECTED"),
                    ("SUBMITTING","UNKNOWN"),("SUBMITTING","ACKNOWLEDGED"),
                    ("UNKNOWN","RECONCILED"),("ACKNOWLEDGED","RECONCILED")}
         if (expected,target) not in allowed:
