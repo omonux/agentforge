@@ -1298,8 +1298,6 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
    lines.append(f"{item['id']}: {item['status']}")
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
   return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
- if is_web_research_request(req.message):
-  return await run_web_research(req.message)
  if re.search(r"\b(stop|pause|halt)\b.*\b(trad|engine)",q):
   if not req.confirm:
    return {"kind":"confirmation","action":"stop_paper","message":"Stop the automatic paper-trading engine? This does not close existing positions."}
