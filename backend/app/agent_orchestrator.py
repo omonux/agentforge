@@ -17,7 +17,10 @@ AGENT_WORK = {
     "research": (
         "Research the Nigerian and international AI automation/SaaS markets. "
         "Compare competitors, target segments, customer demand, positioning and pricing. "
-        "Distinguish sourced facts from estimates and assumptions. Do not invent live research."
+        "Use AgentForge's live web research capability to search current public sources, read accessible pages, "
+        "and cite the retrieved source URLs in the deliverable. Prefer official company, regulator and primary sources. "
+        "Distinguish sourced facts from estimates and assumptions. If providers or websites fail, report the limitation; "
+        "never invent live research or citations."
     ),
     "sales": (
         "Build a practical B2B customer acquisition and sales strategy for AgentForge. "
