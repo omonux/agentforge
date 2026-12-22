@@ -794,6 +794,21 @@ async def search_and_read_web(
         *(_is_public_url(source["url"]) for source in unique),
         return_exceptions=True,
     )
+    blocked_url_diagnostics: list[dict[str, Any]] = []
+    for source, allowed in zip(unique, public_flags):
+        if allowed is True:
+            continue
+        _, reason, detail = await _check_public_url(source["url"])
+        blocked_url_diagnostics.append({
+            "provider": source.get("provider", ""),
+            "url": _diagnostic_url(source["url"]),
+            "final_url": _diagnostic_url(source["url"]),
+            "status": reason or "blocked_non_public_destination",
+            "http_status": None,
+            "failure_reason": reason or "blocked_non_public_destination",
+            "error": detail or "Destination failed public-address validation.",
+            "content_type": "", "attempts": 0, "elapsed_ms": 0,
+        })
     unique = [
         source for source, allowed in zip(unique, public_flags)
         if allowed is True
@@ -802,9 +817,10 @@ async def search_and_read_web(
         diagnostics = {
             "request_id": request_id, "query": query[:300], "providers": provider_diagnostics,
             "providers_used": providers_used, "provider_errors": errors[:8],
-            "urls_discovered": urls_discovered_all, "urls_opened": [], "page_fetches": [],
-            "pages_extracted": 0, "relevant_sources_verified": 0, "page_fetch_failures": 0,
-            "ssrf_filtered_url_count": len(public_flags),
+            "urls_discovered": urls_discovered_all, "urls_opened": [], "page_fetches": blocked_url_diagnostics,
+            "pages_extracted": 0, "relevant_sources_verified": 0,
+            "page_fetch_failures": len(blocked_url_diagnostics),
+            "ssrf_filtered_url_count": len(blocked_url_diagnostics),
         }
         _emit_research_diagnostics(diagnostics)
         raise WebResearchUnavailable(
@@ -864,9 +880,10 @@ async def search_and_read_web(
         "request_id": request_id, "query": query[:300], "providers": provider_diagnostics,
         "providers_used": providers_used, "provider_errors": errors[:8],
         "urls_discovered": urls_discovered_all, "urls_opened": opened_urls,
-        "page_fetches": fetch_diagnostics,
+        "page_fetches": fetch_diagnostics + blocked_url_diagnostics,
         "pages_extracted": sum(1 for item in fetch_diagnostics if item["status"] in ("read", "irrelevant_content")),
-        "relevant_sources_verified": len(enriched), "page_fetch_failures": page_failures,
+        "relevant_sources_verified": len(enriched),
+        "page_fetch_failures": page_failures + len(blocked_url_diagnostics),
     }
     _emit_research_diagnostics(diagnostics)
 
