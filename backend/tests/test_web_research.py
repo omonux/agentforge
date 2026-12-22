@@ -692,8 +692,8 @@ def test_research_http_502_preserves_only_safe_diagnostics(monkeypatch, tmp_path
         response = client.post("/api/v1/research/web", json={"query": "latest NVIDIA AI news"})
     assert response.status_code == 502
     body = response.json()
-    assert body["detail"]["message"].startswith("AgentForge found search results")
-    diagnostics = body["detail"]["diagnostics"]
+    assert body["detail"].startswith("AgentForge found search results")
+    diagnostics = body["diagnostics"]
     assert diagnostics["request_id"] == "req-safe-123"
     assert diagnostics["urls_discovered"] == 3
     assert diagnostics["urls_attempted"] == 2
