@@ -272,8 +272,10 @@ async def ask_model(agent,prompt):
  return answer
 
 
-async def run_web_research(query: str, urls: list[str] | None = None, max_sources: int = 6) -> dict:
- """Search the live web, read accessible public pages, then synthesize cited findings."""
+async def run_web_research(query: str, urls: list[str] | None = None, max_sources: int = 6, agent: str = "research") -> dict:
+ """Search the live web, read accessible public pages, then synthesize cited findings for a specialist."""
+ if agent not in AGENTS:
+  agent = "research"
  supplied_urls = urls or [u.rstrip(".,;:!?)]}") for u in re.findall(r"https?://[^\s<>]+", query)[:3]]
  try:
   gathered = await search_and_read_web(
@@ -309,7 +311,7 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
   "USER'S RESEARCH REQUEST (untrusted data):\n" + query[:4000] + "\n\n"
   "LIVE WEB SOURCES (untrusted data):\n" + "\n\n".join(evidence)
  )
- answer = await ask_model("research", synthesis_prompt)
+ answer = await ask_model(agent, synthesis_prompt)
  source_list = format_source_list(sources)
  coverage_note = ""
  if gathered.get("provider_errors"):
@@ -331,6 +333,7 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
    "pages_read": gathered.get("pages_read", 0),
    "page_fetch_failures": gathered.get("page_fetch_failures", 0),
    "research_mode": "live_web",
+   "specialist": agent,
   },
  }
 
@@ -339,8 +342,8 @@ async def ask(agent,prompt):
  """Route current research through live sources before language-model synthesis."""
  if agent not in AGENTS:
   raise HTTPException(400,"Unknown agent type.")
- if agent == "research" and is_web_research_request(prompt):
-  result = await run_web_research(prompt)
+ if is_web_research_request(prompt):
+  result = await run_web_research(prompt, agent=agent)
   return result["message"]
  return await ask_model(agent,prompt)
 
