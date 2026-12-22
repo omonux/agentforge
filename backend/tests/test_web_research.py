@@ -97,7 +97,7 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
     assert [item["url"] for item in result["sources"]] == [
         "https://example.com/a", "https://example.org/b", "https://example.net/c"
     ]
-    assert result["providers_used"] == ["Tavily", "Brave Search", "DuckDuckGo"]
+    assert result["providers_used"] == ["Tavily", "Brave Search", "Bing RSS", "Google News RSS", "DuckDuckGo"]
     assert any("Serper" in error for error in result["provider_errors"])
     assert result["pages_read"] == 3
     assert all(item["fetch_status"] == "read" for item in result["sources"])
