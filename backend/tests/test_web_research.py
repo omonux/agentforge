@@ -189,8 +189,8 @@ def test_no_key_search_fallbacks_survive_duckduckgo_timeout(monkeypatch):
 
     async def good(*args, **kwargs):
         return [{
-            "title": "Independent result", "url": "https://example.org/live",
-            "snippet": "Live result from independent provider", "provider": "Bing RSS", "published": ""
+            "title": "Independent AI research result", "url": "https://example.org/live",
+            "snippet": "Live AI result from independent provider", "provider": "Bing RSS", "published": ""
         }]
 
     async def fetch(source):
