@@ -82,6 +82,12 @@ def test_multi_agent_request_creates_and_executes_five_dependent_tasks(tmp_path,
         saved_ids = {task["id"] for task in saved_tasks}
         assert {task["id"] for task in detail["tasks"]} <= saved_ids
         assert client.get("/api/v1/orchestrations").status_code == 200
+        progress = client.post("/api/v1/assistant/command", json={
+            "message": "Show me the latest orchestration progress."
+        })
+        assert progress.status_code == 200
+        assert progress.json()["data"]["orchestrations"][0]["id"] == data["orchestration_id"]
+        assert "research:" in progress.json()["message"]
 
 
 def test_workspace_status_question_does_not_create_orchestration(tmp_path, monkeypatch):
