@@ -413,3 +413,298 @@ def test_connect_api_exposes_optional_independent_search_providers(tmp_path, mon
         assert {"tavily_api_key", "brave_search_api_key", "serper_api_key"} <= fields
         assert service["testable"] is True
         assert service["configured"] is True  # no-key DuckDuckGo fallback is always available as a configured route
+
+
+def test_six_source_failure_is_fully_attempted_and_diagnosed(monkeypatch, caplog):
+    """Regression: six selected URLs must mean six fetch attempts, not four plus two phantom failures."""
+    sources = [{
+        "title": f"NVIDIA AI research announcement {index}",
+        "url": f"https://research-example-{index}.org/nvidia-ai",
+        "snippet": "NVIDIA artificial intelligence research announcement",
+        "provider": "Bing RSS", "published": "",
+    } for index in range(6)]
+    fetched = []
+
+    async def search(query, limit):
+        return sources
+
+    async def failed_fetch(source):
+        fetched.append(source["url"])
+        return {
+            **source, "fetch_status": "website_blocked_or_access_restricted",
+            "http_status": 403, "failure_reason": "website_blocked_or_access_restricted",
+            "fetch_error": "HTTP 403; the website denied public retrieval.", "fetch_attempts": 1,
+        }
+
+    async def public_url(_url):
+        return True
+
+    async def provider_timeout(*args, **kwargs):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(web_research, "_search_bing_rss", search)
+    monkeypatch.setattr(web_research, "_search_google_news_rss", provider_timeout)
+    monkeypatch.setattr(web_research, "_search_duckduckgo", provider_timeout)
+    monkeypatch.setattr(web_research, "_is_public_url", public_url)
+    monkeypatch.setattr(web_research, "_fetch_page", failed_fetch)
+
+    with caplog.at_level("INFO", logger="agentforge.web_research"):
+        with pytest.raises(web_research.WebResearchUnavailable) as caught:
+            asyncio.run(web_research.search_and_read_web("latest NVIDIA AI research", max_sources=6))
+
+    diagnostics = caught.value.diagnostics
+    assert len(fetched) == 6
+    assert len(diagnostics["urls_discovered"]) == 6
+    assert len(diagnostics["page_fetches"]) == 6
+    assert all(item["http_status"] == 403 for item in diagnostics["page_fetches"])
+    assert diagnostics["relevant_sources_verified"] == 0
+    assert diagnostics["page_fetch_failures"] == 6
+    assert "web_research_diagnostics" in caplog.text
+    assert "DuckDuckGo" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("query", "page_text"),
+    [
+        ("NVIDIA AI research", "NVIDIA published artificial intelligence research describing new AI accelerator systems, model training infrastructure and developer software. " * 5),
+        ("OpenAI company research", "OpenAI announced company research on artificial intelligence, its products, model development, safety evaluations and enterprise deployment. " * 5),
+        ("latest public news about technology", "A public news report describes technology industry developments, company announcements, product updates and statements from the organizations involved. " * 5),
+    ],
+)
+def test_page_verification_accepts_relevant_nvidia_openai_and_news_content(query, page_text):
+    source = {"title": "Relevant public announcement", "url": "https://news-example.org/article", "page_text": page_text}
+    assert web_research._matches_page_content(source, query)
+
+
+def test_page_verification_rejects_login_wall_content():
+    source = {
+        "title": "NVIDIA AI results", "url": "https://example.org/login",
+        "page_text": ("Sign in to continue. Enter your email address and password to access your account. " * 5),
+    }
+    assert not web_research._matches_page_content(source, "latest NVIDIA AI research")
+
+
+def test_diagnostic_url_redacts_secret_query_parameters():
+    value = web_research._diagnostic_url(
+        "https://example.org/report?token=private-value&view=full&api_key=another-secret"
+    )
+    assert "private-value" not in value
+    assert "another-secret" not in value
+    assert "view=full" in value
+
+
+def test_dns_resolution_failure_is_distinguished_from_private_address_block(monkeypatch):
+    class LoopProxy:
+        async def getaddrinfo(self, *args, **kwargs):
+            raise OSError("Temporary failure in name resolution")
+
+    async def immediate(awaitable, timeout):
+        return await awaitable
+
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: LoopProxy())
+    monkeypatch.setattr(asyncio, "wait_for", immediate)
+    allowed, reason, detail = asyncio.run(
+        web_research._check_public_url("https://unresolvable.example/")
+    )
+    assert not allowed
+    assert reason == "dns_error"
+    assert "name resolution" in detail.lower()
+
+
+def test_fetch_page_follows_redirect_and_records_final_url(monkeypatch):
+    html = ("<html><head><title>Official NVIDIA AI report</title></head><body><main><article><h1>NVIDIA AI report</h1>"
+            + "<p>NVIDIA describes artificial intelligence systems, AI model training, accelerated computing and developer tools. </p>" * 5
+            + "</article></main></body></html>")
+
+    class Response:
+        def __init__(self, status, headers=None, body=b""):
+            self.status_code = status
+            self.headers = headers or {}
+            self.encoding = "utf-8"
+            self.body = body
+
+        async def aiter_bytes(self):
+            yield self.body
+
+    class Stream:
+        def __init__(self, response):
+            self.response = response
+
+        async def __aenter__(self):
+            return self.response
+
+        async def __aexit__(self, *args):
+            return False
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, url):
+            if url == "https://example.org/start":
+                return Stream(Response(302, {"location": "/article"}))
+            return Stream(Response(200, {"content-type": "text/html; charset=utf-8"}, html.encode()))
+
+    async def public(_url):
+        return True, "", ""
+
+    monkeypatch.setattr(web_research, "_check_public_url", public)
+    monkeypatch.setattr(web_research.httpx, "AsyncClient", lambda **kwargs: Client())
+    result = asyncio.run(web_research._fetch_page({
+        "title": "NVIDIA AI", "url": "https://example.org/start", "provider": "test", "snippet": ""
+    }))
+    assert result["fetch_status"] == "read"
+    assert result["http_status"] == 200
+    assert result["url"] == "https://example.org/article"
+    assert result["redirect_chain"] == ["https://example.org/article"]
+    assert "NVIDIA" in result["page_text"]
+
+
+def test_fetch_page_reports_blocked_status_without_claiming_read(monkeypatch):
+    class Response:
+        status_code = 403
+        headers = {}
+
+    class Stream:
+        async def __aenter__(self):
+            return Response()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return Stream()
+
+    async def public(_url):
+        return True, "", ""
+
+    monkeypatch.setattr(web_research, "_check_public_url", public)
+    monkeypatch.setattr(web_research.httpx, "AsyncClient", lambda **kwargs: Client())
+    result = asyncio.run(web_research._fetch_page({
+        "title": "Public report", "url": "https://example.org/report", "provider": "test", "snippet": ""
+    }))
+    assert result["fetch_status"] == "website_blocked_or_access_restricted"
+    assert result["http_status"] == 403
+    assert "HTTP 403" in result["fetch_error"]
+
+
+def test_fetch_page_retries_transient_http_status_then_reads_content(monkeypatch):
+    html = ("<html><head><title>OpenAI company update</title></head><body><main><article>"
+            + "<p>OpenAI announced artificial intelligence research, product and company updates for developers. </p>" * 5
+            + "</article></main></body></html>")
+    statuses = [503, 200]
+
+    class Response:
+        def __init__(self, status):
+            self.status_code = status
+            self.headers = {"content-type": "text/html; charset=utf-8"} if status == 200 else {}
+            self.encoding = "utf-8"
+
+        async def aiter_bytes(self):
+            yield html.encode()
+
+    class Stream:
+        def __init__(self, response):
+            self.response = response
+
+        async def __aenter__(self):
+            return self.response
+
+        async def __aexit__(self, *args):
+            return False
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, url):
+            return Stream(Response(statuses.pop(0)))
+
+    async def public(_url):
+        return True, "", ""
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(web_research, "_check_public_url", public)
+    monkeypatch.setattr(web_research.httpx, "AsyncClient", lambda **kwargs: Client())
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    result = asyncio.run(web_research._fetch_page({
+        "title": "OpenAI update", "url": "https://example.org/openai",
+        "provider": "test", "snippet": "",
+    }))
+    assert result["fetch_status"] == "read"
+    assert result["http_status"] == 200
+    assert result["fetch_attempts"] == 2
+    assert "OpenAI" in result["page_text"]
+
+
+
+def test_research_http_502_preserves_only_safe_diagnostics(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    unsafe_diagnostics = {
+        "request_id": "req-safe-123",
+        "urls_discovered": [
+            "https://example.org/a?api_key=SECRET-KEY",
+            "http://192.168.1.10/internal",
+            "https://example.net/c",
+        ],
+        "urls_opened": ["https://example.org/a?token=PRIVATE-TOKEN"],
+        "relevant_sources_verified": 0,
+        "page_fetches": [
+            {"status": "website_blocked_or_access_restricted", "failure_reason": "website_blocked_or_access_restricted", "http_status": 403, "attempts": 1, "url": "https://example.org/a?token=PRIVATE-TOKEN"},
+            {"status": "dns_error", "failure_reason": "dns_error", "http_status": None, "attempts": 0, "url": "http://192.168.1.10/internal"},
+            {"status": "timeout", "failure_reason": "timeout", "http_status": 504, "attempts": 2, "headers": {"Authorization": "Bearer DO-NOT-LEAK"}},
+        ],
+        "providers": [
+            {"provider": "DuckDuckGo", "status": "failed", "error": "timed out while requesting https://user:password@example.org/?api_key=SECRET-KEY"},
+        ],
+        "provider_errors": ["Authorization: Bearer DO-NOT-LEAK"],
+        "request_headers": {"X-API-Key": "DO-NOT-LEAK"},
+    }
+
+    async def failed_research(*args, **kwargs):
+        raise web_research.WebResearchUnavailable(
+            "AgentForge found search results, but could not verify any relevant page content.",
+            diagnostics=unsafe_diagnostics,
+        )
+
+    monkeypatch.setattr(main, "search_and_read_web", failed_research)
+    monkeypatch.setattr(main, "secret_or_env", lambda *args: "")
+    monkeypatch.setattr(main, "DB", tmp_path / "research-http-error.db")
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/research/web", json={"query": "latest NVIDIA AI news"})
+    assert response.status_code == 502
+    body = response.json()
+    assert body["detail"].startswith("AgentForge found search results")
+    diagnostics = body["diagnostics"]
+    assert diagnostics["request_id"] == "req-safe-123"
+    assert diagnostics["urls_discovered"] == 3
+    assert diagnostics["urls_attempted"] == 2
+    assert diagnostics["urls_successfully_opened"] == 1
+    assert diagnostics["urls_verified"] == 0
+    assert diagnostics["failures"] == [
+        {"category": "website_blocked_or_access_restricted", "http_status": 403},
+        {"category": "dns_error", "http_status": None},
+        {"category": "timeout", "http_status": 504},
+    ]
+    assert diagnostics["provider_failures"] == [{"provider": "DuckDuckGo", "category": "timeout"}]
+    serialized = response.text
+    for forbidden in ("SECRET-KEY", "PRIVATE-TOKEN", "192.168.1.10", "DO-NOT-LEAK", "password@example.org", "Authorization"):
+        assert forbidden not in serialized
