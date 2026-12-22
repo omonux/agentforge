@@ -1292,7 +1292,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   return brand_identity_response()
  # Internal workspace status and orchestration progress take precedence over
  # broad freshness words such as "current" and "latest".
- if re.search(r"\\b(orchestration|multi[- ]agent|specialist tasks)\\b",q) and re.search(r"\\b(show|check|get|list|status|progress|recent|latest)\\b",q):
+ if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent|latest)\b",q):
   recent = list_agent_orchestrations(db, limit=10)
   lines = []
   for item in recent:
@@ -1300,8 +1300,8 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
   return {"kind":"result","message":"\\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
  status_requested = bool(
-  re.search(r"\\b(show|check|get|what(?:'s|\\s+is)?|give\\s+me|report)\\b.{0,50}\\b(status|health|overview)\\b",q)
-  or re.search(r"\\b(status|health|overview)\\s+(?:of|for)\\s+(?:the\\s+)?(?:agentforge\\s+)?workspace\\b",q)
+  re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
+  or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
   or q in ("status","health","overview","workspace status","agentforge status")
  )
  if status_requested:
