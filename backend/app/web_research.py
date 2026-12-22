@@ -229,27 +229,32 @@ class _DuckDuckGoParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.results: list[dict[str, str]] = []
+        self._anchor_type: str | None = None
         self._anchor: dict[str, str] | None = None
-        self._capture_snippet = False
-        self._snippet = ""
+        self._last_result: int | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attrs_map = dict(attrs)
         classes = (attrs_map.get("class") or "").split()
         if tag == "a" and "result__a" in classes:
-            self._anchor = {"title": "", "url": attrs_map.get("href") or ""}
-        if "result__snippet" in classes:
-            self._capture_snippet = True
-            self._snippet = ""
+            self._anchor_type = "title"
+            self._anchor = {"title": "", "url": attrs_map.get("href") or "", "snippet": ""}
+        elif tag == "a" and "result__snippet" in classes:
+            self._anchor_type = "snippet"
+            self._anchor = {"title": "", "url": "", "snippet": ""}
 
     def handle_data(self, data: str) -> None:
-        if self._anchor is not None:
+        if self._anchor is None or self._anchor_type is None:
+            return
+        if self._anchor_type == "title":
             self._anchor["title"] += data
-        if self._capture_snippet:
-            self._snippet += data
+        else:
+            self._anchor["snippet"] += data
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "a" and self._anchor is not None:
+        if tag != "a" or self._anchor is None or self._anchor_type is None:
+            return
+        if self._anchor_type == "title":
             raw_url = self._anchor.get("url", "")
             parsed = urlparse(raw_url)
             if parsed.netloc.endswith("duckduckgo.com"):
@@ -259,11 +264,12 @@ class _DuckDuckGoParser(HTMLParser):
             elif raw_url.startswith("//"):
                 raw_url = "https:" + raw_url
             self._anchor["url"] = raw_url
-            self._anchor["snippet"] = self._snippet
             self.results.append(self._anchor)
-            self._anchor = None
-        if self._capture_snippet and tag in ("td", "div", "span"):
-            self._capture_snippet = False
+            self._last_result = len(self.results) - 1
+        elif self._last_result is not None:
+            self.results[self._last_result]["snippet"] = self._anchor.get("snippet", "")
+        self._anchor = None
+        self._anchor_type = None
 
 
 async def _search_duckduckgo(query: str, limit: int) -> list[dict[str, str]]:
