@@ -14,39 +14,70 @@ const initial:OverviewState = {
   updated:"",
 };
 
+function failureReason(value:PromiseSettledResult<unknown>, fallback:string) {
+  if(value.status==="fulfilled") return fallback;
+  const reason=value.reason;
+  return reason instanceof Error && reason.message ? reason.message : fallback;
+}
+
 async function get(path:string) {
-  const response=await apiFetch(API+path,{signal:AbortSignal.timeout(12000)});
-  const data=await response.json().catch(()=>null);
-  if(!response.ok) throw new Error(typeof data?.detail==="string"?data.detail:`Service returned HTTP ${response.status}`);
-  return data;
+  let lastError:unknown;
+  for(let attempt=0;attempt<2;attempt++) {
+    try {
+      const response=await apiFetch(API+path,{signal:AbortSignal.timeout(20000)});
+      const data=await response.json().catch(()=>null);
+      if(!response.ok) {
+        const message=typeof data?.detail==="string"?data.detail:`Service returned HTTP ${response.status}`;
+        const error=new Error(message);
+        if(response.status<500 && response.status!==429) throw error;
+        lastError=error;
+      } else {
+        if(data===null || typeof data!=="object") throw new Error("Service returned an invalid status response");
+        return data;
+      }
+    } catch(error) {
+      lastError=error;
+      if(error instanceof Error && /HTTP 4\d\d/.test(error.message) && !/HTTP 429/.test(error.message)) throw error;
+    }
+    if(attempt===0) await new Promise(resolve=>window.setTimeout(resolve,700));
+  }
+  throw lastError instanceof Error?lastError:new Error("Status check failed after retry");
 }
 
 export default function OmonuxTradingOverview({onNavigate}:{onNavigate:(page:string)=>void}) {
   const [state,S]=useState(initial),[busy,B]=useState(false),[error,E]=useState("");
   const refresh=useCallback(async()=>{
     B(true);
-    const [integrations,crypto,safety,stock]=await Promise.allSettled([
-      get("/api/v1/trading/integrations/status"),
-      get("/api/v1/trading/auto/status"),
-      get("/api/v1/trading/safety/status"),
-      get("/api/v1/trading/alpaca-paper-auto"),
-    ]);
-    const next={...initial};
-    if(integrations.status==="fulfilled") {
-      const secrets=integrations.value?.secrets||{};
-      const present=Boolean(secrets.ai_api_key&&secrets.ai_base_url&&secrets.ai_model);
-      next.ai={ok:present,detail:present?"Provider credentials saved · one shared provider for research and council":"Add AI key, base URL and model in Connect API"};
-      const alpaca=Boolean(secrets.alpaca_paper_api_key&&secrets.alpaca_paper_api_secret);
-      next.alpaca={ok:alpaca,detail:alpaca?"Paper credentials saved · account check still needed":"Add Alpaca Paper key ID and secret in Connect API"};
-    } else next.ai={ok:false,detail:"Could not read integration status"};
-    if(crypto.status==="fulfilled") next.crypto={ok:Boolean(crypto.value?.running),detail:crypto.value?.running?"Enabled · simulated $100 account":"Stopped · simulated $100 account"};
-    else next.crypto={ok:false,detail:"Could not read paper engine status"};
-    if(safety.status==="fulfilled") next.safety={ok:!safety.value?.emergency_stopped,detail:safety.value?.emergency_stopped?"Emergency stop is engaged":"Emergency stop is clear"};
-    else next.safety={ok:false,detail:"Could not verify safety latch"};
-    if(stock.status==="fulfilled") next.alpaca={ok:next.alpaca.ok,detail:`${stock.value?.enabled?"Scanner enabled":"Scanner stopped"} · 110 US stocks / ETFs · ${next.alpaca.detail}`};
-    S({...next,updated:new Date().toLocaleTimeString()});
-    E([integrations,crypto,safety,stock].some(value=>value.status==="rejected")?"One or more service checks could not be completed. Open the relevant panel for details.":"");
-    B(false);
+    try {
+      const [integrations,crypto,safety,stock]=await Promise.allSettled([
+        get("/api/v1/trading/integrations/status"),
+        get("/api/v1/trading/auto/status"),
+        get("/api/v1/trading/safety/status"),
+        get("/api/v1/trading/alpaca-paper-auto"),
+      ]);
+      const next={...initial};
+      if(integrations.status==="fulfilled") {
+        const secrets=integrations.value?.secrets||{};
+        const present=Boolean(secrets.ai_api_key&&secrets.ai_base_url&&secrets.ai_model);
+        next.ai={ok:present,detail:present?"Provider credentials saved · one shared provider for research and council":"Add AI key, base URL and model in Connect API"};
+        const alpaca=Boolean(secrets.alpaca_paper_api_key&&secrets.alpaca_paper_api_secret);
+        next.alpaca={ok:alpaca,detail:alpaca?"Paper credentials saved · account check still needed":"Add Alpaca Paper key ID and secret in Connect API"};
+      } else next.ai={ok:false,detail:`Integration status: ${failureReason(integrations,"unavailable")}`};
+      if(crypto.status==="fulfilled") {
+        const running=crypto.value?.running===true;
+        next.crypto={ok:true,detail:running?"Enabled · simulated $100 account":"Stopped · simulated $100 account"};
+      } else next.crypto={ok:false,detail:`Paper engine status: ${failureReason(crypto,"unavailable")}`};
+      if(safety.status==="fulfilled") {
+        const stopped=safety.value?.emergency_stopped===true;
+        next.safety={ok:!stopped,detail:stopped?"Emergency stop is engaged":"Emergency stop is clear"};
+      } else next.safety={ok:false,detail:`Safety latch: ${failureReason(safety,"unavailable")} · trading remains unverified`};
+      if(stock.status==="fulfilled") next.alpaca={ok:next.alpaca.ok,detail:`${stock.value?.enabled?"Scanner enabled":"Scanner stopped"} · 110 US stocks / ETFs · ${next.alpaca.detail}`};
+      else next.alpaca={ok:next.alpaca.ok,detail:`Stock scanner status: ${failureReason(stock,"unavailable")} · ${next.alpaca.detail}`};
+      S({...next,updated:new Date().toLocaleTimeString()});
+      E([integrations,crypto,safety,stock].some(value=>value.status==="rejected")?"Some status checks are unavailable. The individual cards now show the returned error; refresh to retry.":"");
+    } finally {
+      B(false);
+    }
   },[]);
   useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),45000);return()=>window.clearInterval(timer)},[refresh]);
   const jump=(id:string)=>document.getElementById(id)?.scrollIntoView({behavior:"smooth",block:"start"});
