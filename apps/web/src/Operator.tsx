@@ -38,7 +38,7 @@ export default function Operator({ onNotice }: { onNotice?: (message: string) =>
         ? (data.message || JSON.stringify(data, null, 2))
         : (typeof data.output === "string" ? data.output : typeof data.result === "string" ? data.result : JSON.stringify(data, null, 2));
       setResult(output);
-      const parsedLinks = [...output.matchAll(/\\[(\\d+)\\]\\s+([^\\n]+)\\n(https?:\\/\\/[^\\s]+)/g)].map((match) => ({ id: Number(match[1]), title: match[2], url: match[3], provider: "Research", fetch_status: "see report" }));
+      const parsedLinks = output.split("\n").flatMap((line, index, allLines) => { const match = line.match(/^\[(\d+)\]\s+(.+)$/); const url = allLines[index + 1]?.match(/^(https?:\/\/\S+)/)?.[1]; return match && url ? [{ id: Number(match[1]), title: match[2], url, provider: "Research", fetch_status: "see report" }] : []; });
       const sources = Array.isArray(data.data?.sources) ? data.data.sources : parsedLinks;
       setResearch(data.data?.research_mode === "live_web" || sources.length ? { sources, providers: data.data?.providers_used || [], pagesRead: data.data?.pages_read ?? null, errors: data.data?.provider_errors || [] } : null);
       setOrchestrationId(data.data?.orchestration_id || "");
