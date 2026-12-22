@@ -11,6 +11,7 @@ import ipaddress
 import json
 import re
 import socket
+import xml.etree.ElementTree as ET
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any
@@ -302,6 +303,58 @@ class _DuckDuckGoParser(HTMLParser):
         self._anchor_type = None
 
 
+async def _search_rss(provider: str, endpoint: str, query: str, limit: int, *, params: dict[str, str] | None = None) -> list[dict[str, str]]:
+    """Read public RSS search results as a no-key fallback independent of DuckDuckGo."""
+    response = await _request(
+        "GET",
+        endpoint,
+        params={**(params or {}), "q": query},
+        headers={"Accept": "application/rss+xml,application/xml,text/xml"},
+        timeout_seconds=7.0,
+    )
+    try:
+        root = ET.fromstring(response.text)
+    except ET.ParseError as exc:
+        raise RuntimeError("provider returned invalid RSS/XML") from exc
+    results: list[dict[str, str]] = []
+    for item in root.findall(".//item")[: max(1, limit * 2)]:
+        title = (item.findtext("title") or "").strip()
+        url = (item.findtext("link") or "").strip()
+        snippet = (item.findtext("description") or "").strip()
+        published = (item.findtext("pubDate") or "").strip()
+        clean = _clean_result(provider, {
+            "title": title,
+            "url": url,
+            "description": snippet,
+            "date": published,
+        })
+        if clean:
+            results.append(clean)
+        if len(results) >= limit:
+            break
+    return results
+
+
+async def _search_bing_rss(query: str, limit: int) -> list[dict[str, str]]:
+    return await _search_rss(
+        "Bing RSS",
+        "https://www.bing.com/search",
+        query,
+        limit,
+        params={"format": "rss"},
+    )
+
+
+async def _search_google_news_rss(query: str, limit: int) -> list[dict[str, str]]:
+    return await _search_rss(
+        "Google News RSS",
+        "https://news.google.com/rss/search",
+        query,
+        limit,
+        params={"hl": "en-US", "gl": "US", "ceid": "US:en"},
+    )
+
+
 async def _search_duckduckgo(query: str, limit: int) -> list[dict[str, str]]:
     response = await _request(
         "GET",
@@ -439,7 +492,13 @@ async def search_and_read_web(
     if serper_api_key:
         search_jobs.append(("Serper", _search_serper(query, serper_api_key, max_sources)))
     if query:
-        search_jobs.append(("DuckDuckGo", _search_duckduckgo(query, max_sources)))
+        # Keep independent no-key sources in the pool. A blocked or slow DDG
+        # endpoint must not prevent Bing/Google RSS from returning evidence.
+        search_jobs.extend([
+            ("Bing RSS", _search_bing_rss(query, max_sources)),
+            ("Google News RSS", _search_google_news_rss(query, max_sources)),
+            ("DuckDuckGo", _search_duckduckgo(query, max_sources)),
+        ])
 
     outcomes = await asyncio.gather(
         *(asyncio.wait_for(job, timeout=10.0) for _, job in search_jobs),
