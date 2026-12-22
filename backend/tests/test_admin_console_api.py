@@ -16,6 +16,10 @@ def _login(client, monkeypatch):
 
 def test_admin_routes_require_owner_session(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB", tmp_path / "owner-admin.db")
+    monkeypatch.setenv("SESSION_SECRET", "admin-test-session-secret-long-enough-123456")
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-test-password-123456")
+    monkeypatch.setenv("ADMIN_PASSWORD_SALT", "admin-test-salt-0123456789abcdef")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
     with TestClient(main.app) as client:
         denied = client.get("/api/v1/admin/overview")
         assert denied.status_code == 401
