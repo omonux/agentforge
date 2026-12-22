@@ -82,6 +82,10 @@ async def execute_reserved_demo_once(*, account_id: str, signal_id: str,
     if not isinstance(result, dict) or result.get("confirmed_open") is not True or not result.get("ticket"):
         journal.transition(reservation.reservation_key, "SUBMITTING", "UNKNOWN")
         raise BrokerUnavailable("Demo order not independently confirmed; reconcile before retry")
+    # Persist the broker's position ticket before acknowledging. If Neon is
+    # unavailable here, SUBMITTING remains unresolved and blocks another order.
+    journal.record_broker_ticket(reservation.reservation_key, str(result["ticket"]),
+                                 str(result["order_ticket"]) if result.get("order_ticket") else None)
     journal.transition(reservation.reservation_key, "SUBMITTING", "ACKNOWLEDGED")
     return {"status": "ACKNOWLEDGED", "mode": "DEMO_ONLY",
             "ticket": str(result["ticket"]),
@@ -90,3 +94,58 @@ async def execute_reserved_demo_once(*, account_id: str, signal_id: str,
             "broker_stop_loss_confirmed": True,
             "broker_take_profit_confirmed": True,
             "reconciliation_required": True}
+
+
+
+async def reconcile_unresolved_demo_order(*, account_id: str, journal: NeonDemoJournal,
+                                          idempotency_key: str | None = None,
+                                          positions_reader=None, history_reader=None) -> dict:
+    """Resolve an acknowledged/unknown order only from authoritative broker history.
+
+    An empty position list alone is never proof of closure. A full, non-partial
+    closed round-trip with the exact persisted position ticket is required.
+    """
+    from .tickerall_demo_transport import read_demo_positions, read_demo_trade_history
+    pending = journal.unresolved_orders(account_id)
+    if idempotency_key:
+        pending = [row for row in pending if row["idempotency_key"] == idempotency_key]
+    if not pending:
+        return {"status": "NO_MATCHING_UNRESOLVED_ORDER"}
+    if len(pending) != 1:
+        return {"status": "BLOCKED", "reason": "Multiple unresolved orders require manual review"}
+    order = pending[0]
+    ticket = order.get("broker_ticket")
+    if not ticket:
+        return {"status": "BLOCKED", "reason": "Broker position ticket not recorded; broker-side matching is ambiguous"}
+    positions_reader = positions_reader or read_demo_positions
+    history_reader = history_reader or read_demo_trade_history
+    positions = await positions_reader(account_id)
+    matching_open = [row for row in positions if str(row.get("ticket")) == str(ticket)]
+    if len(matching_open) > 1:
+        return {"status": "BLOCKED", "reason": "Broker returned duplicate open-position tickets"}
+    if matching_open:
+        if order["status"] == "UNKNOWN":
+            journal.transition(order["idempotency_key"], "UNKNOWN", "ACKNOWLEDGED")
+        return {"status": "OPEN", "ticket": str(ticket), "unresolved": True}
+    history = await history_reader(account_id, from_time=order["created_at"])
+    if not isinstance(history, dict) or history.get("complete_page_set") is not True:
+        return {"status": "BLOCKED", "reason": "Broker history coverage or pagination is not verified"}
+    rows = history.get("trades")
+    if not isinstance(rows, list):
+        return {"status": "BLOCKED", "reason": "Broker closed-trade history is malformed"}
+    matches = [row for row in rows if isinstance(row, dict)
+               and str(row.get("ticket")) == str(ticket)]
+    if len(matches) != 1:
+        return {"status": "STILL_UNRESOLVED", "ticket": str(ticket),
+                "reason": "No unique broker-confirmed closed trade found"}
+    trade = matches[0]
+    if trade.get("complete") is not True or trade.get("partial") is True:
+        return {"status": "STILL_UNRESOLVED", "ticket": str(ticket),
+                "reason": "Broker history does not confirm a fully closed position"}
+    if trade.get("remainingVolume") not in (None, 0, 0.0, "0", "0.0"):
+        return {"status": "STILL_UNRESOLVED", "ticket": str(ticket),
+                "reason": "Broker reports remaining open volume"}
+    journal.transition(order["idempotency_key"], order["status"], "RECONCILED")
+    return {"status": "RECONCILED", "ticket": str(ticket),
+            "broker_profit": trade.get("profit"), "broker_close_time": trade.get("closeTime"),
+            "source": "tickerall_closed_trade_history"}
