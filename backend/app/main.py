@@ -272,6 +272,56 @@ async def ask_model(agent,prompt):
  return answer
 
 
+def _public_web_research_diagnostics(raw: dict) -> dict:
+ """Return only aggregate, non-sensitive retrieval diagnostics to API clients."""
+ raw = raw if isinstance(raw, dict) else {}
+ discovered = raw.get("urls_discovered") or []
+ fetches = raw.get("page_fetches") or []
+ opened = raw.get("urls_opened") or []
+ failures = []
+ for item in fetches:
+  if not isinstance(item, dict):
+   continue
+  category = item.get("failure_reason") or item.get("status") or "fetch_failed"
+  category = re.sub(r"[^a-zA-Z0-9_-]", "", str(category))[:64] or "fetch_failed"
+  status = item.get("http_status")
+  if not isinstance(status, int) or not 100 <= status <= 599:
+   status = None
+  if category in ("read", "success") and status is not None and status < 400:
+   continue
+  failures.append({"category": category, "http_status": status})
+ provider_failures = []
+ providers = raw.get("providers") or {}
+ if isinstance(providers, dict):
+  provider_items = providers.items()
+ elif isinstance(providers, list):
+  provider_items = enumerate(providers)
+ else:
+  provider_items = []
+ for provider, result in provider_items:
+  if not isinstance(result, dict):
+   continue
+  state = str(result.get("status") or result.get("state") or "").lower()
+  if state in ("ok", "success", "completed"):
+   continue
+  category = result.get("failure_reason") or result.get("category") or state or "provider_unavailable"
+  category = re.sub(r"[^a-zA-Z0-9_-]", "", str(category))[:64] or "provider_unavailable"
+  provider_name = re.sub(r"[^a-zA-Z0-9 _-]", "", str(provider))[:40]
+  provider_failures.append({"provider": provider_name, "category": category})
+ return {
+  "request_id": str(raw.get("request_id") or uuid.uuid4())[:64],
+  "urls_discovered": len(discovered) if isinstance(discovered, list) else 0,
+  "urls_attempted": sum(
+   1 for item in fetches
+   if isinstance(item, dict) and isinstance(item.get("attempts"), int) and item.get("attempts", 0) > 0
+  ),
+  "urls_successfully_opened": len(opened) if isinstance(opened, list) else 0,
+  "urls_verified": max(0, int(raw.get("relevant_sources_verified") or 0)),
+  "failures": failures,
+  "provider_failures": provider_failures,
+ }
+
+
 async def run_web_research(query: str, urls: list[str] | None = None, max_sources: int = 6, agent: str = "research") -> dict:
  """Search the live web, read accessible public pages, then synthesize cited findings for a specialist."""
  if agent not in AGENTS:
@@ -289,7 +339,13 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
  except ValueError as exc:
   raise HTTPException(400, str(exc)) from exc
  except WebResearchUnavailable as exc:
-  raise HTTPException(502, str(exc)) from exc
+  raise HTTPException(
+   502,
+   detail={
+    "message": str(exc),
+    "diagnostics": _public_web_research_diagnostics(exc.diagnostics),
+   },
+  ) from exc
 
  sources = gathered["sources"]
  evidence = []
