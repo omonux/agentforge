@@ -31,16 +31,16 @@ export default function Operator({ onNotice }: { onNotice?: (message: string) =>
         ? { message: ((requestTitle ? "Objective title: " + requestTitle + "\n\n" : "") + task.trim()).slice(0, 2000) }
         : { agent: department, title: requestTitle || "Operator task", prompt: task.trim() };
       const endpoint = department === "auto" ? "/api/v1/assistant/command" : "/api/v1/tasks";
-      const response = await apiFetch(API + endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "The task could not be completed.");
+      const response = await apiFetch(API + endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The task could not be completed (HTTP " + response.status + ").");
       const output = department === "auto"
-        ? (data.message || JSON.stringify(data, null, 2))
-        : (typeof data.output === "string" ? data.output : typeof data.result === "string" ? data.result : JSON.stringify(data, null, 2));
+        ? (typeof data.message === "string" && data.message.trim() ? data.message : JSON.stringify(data, null, 2) || "The Operator returned an empty response.")
+        : (typeof data.output === "string" && data.output.trim() ? data.output : typeof data.result === "string" && data.result.trim() ? data.result : JSON.stringify(data, null, 2) || "The specialist returned an empty response.");
       setResult(output);
       const parsedLinks = output.split("\n").flatMap((line, index, allLines) => { const match = line.match(/^\[(\d+)\]\s+(.+)$/); const url = allLines[index + 1]?.match(/^(https?:\/\/\S+)/)?.[1]; return match && url ? [{ id: Number(match[1]), title: match[2], url, provider: "Research", fetch_status: "see report" }] : []; });
       const sources = Array.isArray(data.data?.sources) ? data.data.sources : parsedLinks;
-      setResearch(data.data?.research_mode === "live_web" || sources.length ? { sources, providers: data.data?.providers_used || [], pagesRead: data.data?.pages_read ?? null, errors: data.data?.provider_errors || [] } : null);
+      setResearch(data.data?.research_mode === "live_web" || sources.length ? { sources, providers: Array.isArray(data.data?.providers_used) ? data.data.providers_used : [], pagesRead: data.data?.pages_read ?? null, errors: Array.isArray(data.data?.provider_errors) ? data.data.provider_errors : [] } : null);
       setOrchestrationId(data.data?.orchestration_id || "");
       setHistory(items => [{ id: data.data?.orchestration_id || data.data?.task_id || data.id || Date.now(), title: requestTitle || task.trim().slice(0, 64), department, status: data.data?.status || data.status || "submitted" }, ...items].slice(0, 6));
       onNotice?.(department === "auto" ? "Objective sent to the Central AI Operator." : "Operator task submitted to " + (departments.find(item => item.id === department)?.name || department) + ".");
@@ -50,9 +50,9 @@ export default function Operator({ onNotice }: { onNotice?: (message: string) =>
   const refreshOrchestration = async () => {
     if (!orchestrationId) return;
     try {
-      const response = await apiFetch(API + "/api/v1/orchestrations/" + orchestrationId);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Could not refresh orchestration.");
+      const response = await apiFetch(API + "/api/v1/orchestrations/" + orchestrationId, { signal: AbortSignal.timeout(15_000) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not refresh orchestration (HTTP " + response.status + ").");
       const lines = [
         "Orchestration: " + data.id,
         "Overall status: " + data.status,
