@@ -75,6 +75,10 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
     async def fetch(source):
         return {**source, "fetch_status": "read", "page_text": "Verified page text."}
 
+    async def public_url(_url):
+        return True
+
+    monkeypatch.setattr(web_research, "_is_public_url", public_url)
     monkeypatch.setattr(web_research, "_search_tavily", tavily)
     monkeypatch.setattr(web_research, "_search_brave", brave)
     monkeypatch.setattr(web_research, "_search_serper", serper)
