@@ -1369,6 +1369,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   return _create_agent_orchestration_response(req.message)
  if is_brand_identity_question(req.message):
   return brand_identity_response()
+ # Route explicit owner-admin inspection requests to the verified read-only admin tools.
+ if re.search(r"\\b(admin|administration|owner console|workspace inventory|integrations)\\b",q) and re.search(r"\\b(show|check|get|list|inspect|audit|overview|status)\\b",q):
+  snapshot=admin_console.admin_overview()
+  return {"kind":"result","message":"Owner admin overview retrieved from the authenticated workspace. Integration names are visible; credential values remain protected.","data":snapshot}
  # Internal workspace status and orchestration progress take precedence over
  # broad freshness words such as "current" and "latest".
  if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent|latest)\b",q):
