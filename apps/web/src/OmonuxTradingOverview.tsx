@@ -24,7 +24,7 @@ async function get(path:string) {
   let lastError:unknown;
   for(let attempt=0;attempt<2;attempt++) {
     try {
-      const response=await apiFetch(API+path,{signal:AbortSignal.timeout(20000)});
+      const response=await apiFetch(API+path,{signal:AbortSignal.timeout(60000),cache:"no-store"});
       const data=await response.json().catch(()=>null);
       if(!response.ok) {
         const message=typeof data?.detail==="string"?data.detail:`Service returned HTTP ${response.status}`;
