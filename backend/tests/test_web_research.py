@@ -158,14 +158,27 @@ def test_research_agent_uses_live_sources_before_model_synthesis(monkeypatch):
 def test_research_specialist_dispatches_to_web_research(monkeypatch):
     calls = []
 
-    async def fake_web(query, urls=None, max_sources=6):
-        calls.append(query)
+    async def fake_web(query, urls=None, max_sources=6, agent="research"):
+        calls.append((query, agent))
         return {"message": "Live web result with sources."}
 
     monkeypatch.setattr(main, "run_web_research", fake_web)
     response = asyncio.run(main.ask("research", "Investigate current international SaaS pricing"))
     assert response == "Live web result with sources."
-    assert calls == ["Investigate current international SaaS pricing"]
+    assert calls == [("Investigate current international SaaS pricing", "research")]
+
+
+def test_other_specialists_can_research_sources_for_their_tasks(monkeypatch):
+    calls = []
+
+    async def fake_web(query, urls=None, max_sources=6, agent="research"):
+        calls.append((query, agent))
+        return {"message": "Web-grounded specialist response."}
+
+    monkeypatch.setattr(main, "run_web_research", fake_web)
+    response = asyncio.run(main.ask("sales", "Research current B2B SaaS competitors and pricing"))
+    assert response == "Web-grounded specialist response."
+    assert calls == [("Research current B2B SaaS competitors and pricing", "sales")]
 
 
 def test_connect_api_exposes_optional_independent_search_providers(tmp_path, monkeypatch):
@@ -181,3 +194,4 @@ def test_connect_api_exposes_optional_independent_search_providers(tmp_path, mon
         fields = {item["name"] for item in service["fields"]}
         assert {"tavily_api_key", "brave_search_api_key", "serper_api_key"} <= fields
         assert service["testable"] is True
+        assert service["configured"] is True  # no-key DuckDuckGo fallback is always available as a configured route
