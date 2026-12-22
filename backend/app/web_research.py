@@ -65,6 +65,12 @@ def _valid_http_url(value: str) -> str | None:
             return None
         if parsed.hostname.lower() in ("localhost", "metadata.google.internal"):
             return None
+        try:
+            address = ipaddress.ip_address(parsed.hostname)
+            if not address.is_global:
+                return None
+        except ValueError:
+            pass
         # Drop fragments; they are not sent to the server.
         return urlunparse(parsed._replace(fragment=""))
     except (TypeError, ValueError):
@@ -458,6 +464,22 @@ async def search_and_read_web(
         raise WebResearchUnavailable(
             "AgentForge could not retrieve live web results (" + reason + "). "
             "Check the server's outbound network or connect a search provider in Connect API."
+        )
+
+    # Do not display or fetch result URLs that resolve to localhost, private,
+    # link-local, reserved or otherwise non-public network destinations.
+    public_flags = await asyncio.gather(
+        *(_is_public_url(source["url"]) for source in unique),
+        return_exceptions=True,
+    )
+    unique = [
+        source for source, allowed in zip(unique, public_flags)
+        if allowed is True
+    ]
+    if not unique:
+        raise WebResearchUnavailable(
+            "Search providers returned no publicly reachable website URLs. "
+            "Private and internal network destinations are blocked."
         )
 
     pages = await asyncio.gather(
