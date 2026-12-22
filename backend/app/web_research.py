@@ -186,17 +186,18 @@ def _is_search_portal_url(value: str) -> bool:
 
 
 def _matches_research_query(source: dict[str, str], query: str) -> bool:
-    """Reject unrelated portal pages and results with no meaningful query overlap."""
+    """Require meaningful query coverage; a generic word like 'AI' is not enough."""
     if _is_search_portal_url(source.get("url", "")):
         return False
     ignored = {
         "about", "after", "also", "from", "have", "into", "latest", "news",
         "today", "what", "when", "where", "which", "with", "this", "that",
         "current", "currently", "recent", "research", "search", "find", "the",
-        "and", "for", "for", "how", "are", "was", "were", "will", "your",
+        "and", "for", "how", "are", "was", "were", "will", "your", "please",
+        "give", "report", "information", "updates", "update",
     }
     terms = {
-        token.lower() for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+-]{2,}", query)
+        token.lower() for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+-]{1,}", query)
         if token.lower() not in ignored
     }
     if not terms:
@@ -204,8 +205,14 @@ def _matches_research_query(source: dict[str, str], query: str) -> bool:
     haystack = " ".join((
         source.get("title", ""), source.get("snippet", ""), source.get("url", "")
     )).lower()
-    # At least one substantive query term must appear in the result metadata.
-    return any(term in haystack for term in terms)
+    matched = {
+        term for term in terms
+        if re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", haystack)
+    }
+    # Multi-concept queries must match at least two distinct concepts. This
+    # prevents unrelated pages mentioning only a broad term (for example AI).
+    required = 1 if len(terms) == 1 else 2
+    return len(matched) >= required
 
 
 def _clean_result(provider: str, item: dict[str, Any]) -> dict[str, str] | None:
