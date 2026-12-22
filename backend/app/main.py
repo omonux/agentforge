@@ -295,7 +295,7 @@ def _public_web_research_diagnostics(raw: dict) -> dict:
  if isinstance(providers, dict):
   provider_items = providers.items()
  elif isinstance(providers, list):
-  provider_items = enumerate(providers)
+  provider_items = ((item.get("provider", "search_provider"), item) for item in providers if isinstance(item, dict))
  else:
   provider_items = []
  for provider, result in provider_items:
@@ -304,9 +304,23 @@ def _public_web_research_diagnostics(raw: dict) -> dict:
   state = str(result.get("status") or result.get("state") or "").lower()
   if state in ("ok", "success", "completed"):
    continue
-  category = result.get("failure_reason") or result.get("category") or state or "provider_unavailable"
+  error_text = str(result.get("error") or "").lower()
+  category = result.get("failure_reason") or result.get("category") or result.get("error_type")
+  if not category:
+   if "timed out" in error_text or "timeout" in error_text:
+    category = "timeout"
+   elif "dns" in error_text or "name resolution" in error_text:
+    category = "dns_error"
+   elif "tls" in error_text or "ssl" in error_text or "certificate" in error_text:
+    category = "tls_error"
+   elif "connect" in error_text or "network" in error_text:
+    category = "connection_error"
+   elif state == "empty":
+    category = "no_results"
+   else:
+    category = "provider_unavailable"
   category = re.sub(r"[^a-zA-Z0-9_-]", "", str(category))[:64] or "provider_unavailable"
-  provider_name = re.sub(r"[^a-zA-Z0-9 _-]", "", str(provider))[:40]
+  provider_name = re.sub(r"[^a-zA-Z0-9 _-]", "", str(result.get("provider") or provider))[:40]
   provider_failures.append({"provider": provider_name, "category": category})
  return {
   "request_id": str(raw.get("request_id") or uuid.uuid4())[:64],
