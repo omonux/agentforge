@@ -83,6 +83,8 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
     monkeypatch.setattr(web_research, "_search_brave", brave)
     monkeypatch.setattr(web_research, "_search_serper", serper)
     monkeypatch.setattr(web_research, "_search_duckduckgo", duckduckgo)
+    monkeypatch.setattr(web_research, "_search_bing_rss", duckduckgo)
+    monkeypatch.setattr(web_research, "_search_google_news_rss", duckduckgo)
     monkeypatch.setattr(web_research, "_fetch_page", fetch)
 
     result = asyncio.run(web_research.search_and_read_web(
@@ -107,10 +109,57 @@ def test_web_research_fails_explicitly_when_every_provider_is_unavailable(monkey
 
     monkeypatch.setattr(web_research, "_search_tavily", failed)
     monkeypatch.setattr(web_research, "_search_duckduckgo", failed)
+    monkeypatch.setattr(web_research, "_search_bing_rss", failed)
+    monkeypatch.setattr(web_research, "_search_google_news_rss", failed)
     with pytest.raises(web_research.WebResearchUnavailable, match="could not retrieve live web results"):
         asyncio.run(web_research.search_and_read_web(
             "current research topic", tavily_api_key="test-key"
         ))
+
+
+
+def test_rss_search_parser_extracts_independent_results(monkeypatch):
+    class Response:
+        text = """<?xml version="1.0"?><rss><channel>
+        <item><title>Latest AI report</title><link>https://example.com/ai</link>
+        <description>Report summary</description><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate></item>
+        </channel></rss>"""
+
+    async def request(*args, **kwargs):
+        return Response()
+
+    monkeypatch.setattr(web_research, "_request", request)
+    result = asyncio.run(web_research._search_bing_rss("latest AI", 3))
+    assert result[0]["provider"] == "Bing RSS"
+    assert result[0]["url"] == "https://example.com/ai"
+    assert result[0]["published"].startswith("Mon, 21 Dec 2026")
+
+
+def test_no_key_search_fallbacks_survive_duckduckgo_timeout(monkeypatch):
+    async def failed(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    async def good(*args, **kwargs):
+        return [{
+            "title": "Independent result", "url": "https://example.org/live",
+            "snippet": "Live result from independent provider", "provider": "Bing RSS", "published": ""
+        }]
+
+    async def fetch(source):
+        return {**source, "fetch_status": "read", "page_text": "Current page content"}
+
+    async def public_url(_url):
+        return True
+
+    monkeypatch.setattr(web_research, "_search_duckduckgo", failed)
+    monkeypatch.setattr(web_research, "_search_bing_rss", good)
+    monkeypatch.setattr(web_research, "_search_google_news_rss", failed)
+    monkeypatch.setattr(web_research, "_is_public_url", public_url)
+    monkeypatch.setattr(web_research, "_fetch_page", fetch)
+    result = asyncio.run(web_research.search_and_read_web("latest AI news"))
+    assert result["providers_used"] == ["Bing RSS"]
+    assert any("DuckDuckGo" in error for error in result["provider_errors"])
+    assert result["pages_read"] == 1
 
 
 def test_research_agent_uses_live_sources_before_model_synthesis(monkeypatch):
