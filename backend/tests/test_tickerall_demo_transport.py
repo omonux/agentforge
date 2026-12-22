@@ -163,7 +163,7 @@ def test_partial_history_coverage_fails_closed(monkeypatch):
                 "coverage": "partial", "coverageReason": "history_still_loading"}
     monkeypatch.setattr(broker, "get_demo_account", demo)
     monkeypatch.setattr(broker, "_request", request)
-    with pytest.raises(broker.BrokerUnavailable, match="partial"):
+    with pytest.raises(broker.BrokerUnavailable, match="coverage"):
         asyncio.run(broker.read_demo_trade_history("demo12345"))
 
 
