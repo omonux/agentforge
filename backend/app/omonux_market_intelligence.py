@@ -39,7 +39,7 @@ PROVIDERS = [
     {"id":"gateio","name":"Gate.io","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
     {"id":"kucoin","name":"KuCoin","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
     {"id":"bitget","name":"Bitget","class":"exchange","markets":["crypto"],"capabilities":["last_price","ohlcv","volume"],"key_env":None,"adapter":True},
-    {"id":"coingecko","name":"CoinGecko","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":"COINGECKO_API_KEY","adapter":True},
+    {"id":"coingecko","name":"CoinGecko","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
     {"id":"coincap","name":"CoinCap","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
     {"id":"coinpaprika","name":"CoinPaprika","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
     {"id":"coinlore","name":"CoinLore","class":"aggregator","markets":["crypto"],"capabilities":["aggregated_price","market_cap","volume"],"key_env":None,"adapter":True},
@@ -279,15 +279,28 @@ async def quote(symbol: str):
 
 @router.get("/strength/{symbol}")
 async def strength(symbol: str, timeframe: str = "30m", limit: int = 120):
-    from .omonux_engine import fetch_candles, validate_symbol, INTERVALS
+    from .omonux_engine import validate_symbol, INTERVALS
+    from .omonux_exchange_market_data import fetch_market_candles, fetch_coinbase_research_candles
     try:
         market, _, _ = _market(symbol)
         if market != "crypto":
             raise ValueError("This endpoint currently computes OHLCV strength for crypto symbols only.")
         if timeframe not in INTERVALS:
             raise ValueError("Unsupported timeframe.")
-        candles = await fetch_candles(validate_symbol(symbol.upper()), interval=timeframe, limit=max(30,min(limit,500)))
-        return {"symbol":symbol.upper(),"timeframe":timeframe,**calculate_strength(candles)}
+        market_symbol = validate_symbol(symbol.upper())
+        candles = None
+        source = None
+        for venue in ("binance", "bybit"):
+            try:
+                candles = await fetch_market_candles(venue, market_symbol, timeframe, max(30,min(limit,500)))
+                source = venue
+                break
+            except Exception:
+                continue
+        if candles is None:
+            product, candles = await fetch_coinbase_research_candles(market_symbol, timeframe, max(30,min(limit,500)))
+            source = "coinbase:" + product
+        return {"symbol":symbol.upper(),"timeframe":timeframe,"data_source":source,**calculate_strength(candles)}
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except Exception:
