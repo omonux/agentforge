@@ -110,7 +110,8 @@ async def _provider_quote(provider: str, base: str, quote: str) -> float:
         if data.get("retCode") != 0: raise ValueError("Bybit rejected the query")
         return _positive(data["result"]["list"][0]["lastPrice"])
     if provider == "coinbase":
-        data = await _json(f"https://api.exchange.coinbase.com/products/{base}-{quote}/ticker")
+        product_quote = "USD" if quote == "USDT" else quote
+        data = await _json(f"https://api.exchange.coinbase.com/products/{base}-{product_quote}/ticker")
         return _positive(data["price"])
     if provider == "kraken":
         aliases = {"BTC":"XBT"}
@@ -211,7 +212,7 @@ async def get_market_quote(symbol: str) -> dict[str, Any]:
                 "symbol": symbol.strip().upper(), "market": market, "base": base, "quote": quote,
                 "price": price, "source": provider, "source_name": config["name"],
                 "observed_at": datetime.now(timezone.utc).isoformat(),
-                "quote_basis": ("USD reference proxy; requested quote was USDT" if quote == "USDT" and config["class"] == "aggregator" else quote),
+                "quote_basis": ("USD reference proxy; requested quote was USDT" if quote == "USDT" and (config["class"] == "aggregator" or provider == "coinbase") else quote),
                 "data_type": ("daily_reference_rate" if provider == "frankfurter" else "provider_price_snapshot"),
                 "attempted_sources": attempted, "skipped_sources": skipped,
                 "failover_used": len(attempted) > 1,
