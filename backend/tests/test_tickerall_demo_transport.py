@@ -114,3 +114,65 @@ def test_failure_after_order_request_is_not_reported_as_unsent(monkeypatch):
     with pytest.raises(broker.BrokerUnavailable) as caught:
         submit_protected_order()
     assert not isinstance(caught.value, broker.OrderNotSent)
+
+
+
+def test_closed_trade_history_uses_trades_list_and_correct_endpoint(monkeypatch):
+    paths = []
+    async def demo(_):
+        return {"isDemo": True, "broker": "mt5", "account": {}}
+    async def request(method, path, **kwargs):
+        paths.append((method, path))
+        return {"trades": [{"ticket": "123", "complete": True}],
+                "hasMore": False, "coverage": None}
+    monkeypatch.setattr(broker, "get_demo_account", demo)
+    monkeypatch.setattr(broker, "_request", request)
+    result = asyncio.run(broker.read_demo_trade_history(
+        "demo12345", from_time="2026-12-22T10:00:00+00:00"))
+    assert result["trades"][0]["ticket"] == "123"
+    assert result["complete_page_set"] is True
+    assert paths[0][0] == "GET"
+    assert paths[0][1].startswith("/v1/accounts/demo12345/history?")
+    assert "limit=5000" in paths[0][1]
+
+
+def test_closed_trade_history_paginates_using_next_cursor(monkeypatch):
+    calls = []
+    async def demo(_):
+        return {"isDemo": True, "broker": "mt5", "account": {}}
+    async def request(method, path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            return {"trades": [{"ticket": "124"}], "hasMore": True,
+                    "nextCursor": "next-page"}
+        return {"trades": [{"ticket": "123"}], "hasMore": False,
+                "nextCursor": None}
+    monkeypatch.setattr(broker, "get_demo_account", demo)
+    monkeypatch.setattr(broker, "_request", request)
+    result = asyncio.run(broker.read_demo_trade_history("demo12345"))
+    assert [row["ticket"] for row in result["trades"]] == ["124", "123"]
+    assert len(calls) == 2
+    assert "cursor=next-page" in calls[1]
+
+
+def test_partial_history_coverage_fails_closed(monkeypatch):
+    async def demo(_):
+        return {"isDemo": True, "broker": "mt5", "account": {}}
+    async def request(*args, **kwargs):
+        return {"trades": [], "hasMore": False,
+                "coverage": "partial", "coverageReason": "history_still_loading"}
+    monkeypatch.setattr(broker, "get_demo_account", demo)
+    monkeypatch.setattr(broker, "_request", request)
+    with pytest.raises(broker.BrokerUnavailable, match="partial"):
+        asyncio.run(broker.read_demo_trade_history("demo12345"))
+
+
+def test_malformed_history_envelope_fails_closed(monkeypatch):
+    async def demo(_):
+        return {"isDemo": True, "broker": "mt5", "account": {}}
+    async def request(*args, **kwargs):
+        return {"deals": [], "hasMore": False}
+    monkeypatch.setattr(broker, "get_demo_account", demo)
+    monkeypatch.setattr(broker, "_request", request)
+    with pytest.raises(broker.BrokerUnavailable, match="trades list"):
+        asyncio.run(broker.read_demo_trade_history("demo12345"))
