@@ -354,13 +354,14 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
  except ValueError as exc:
   raise HTTPException(400, str(exc)) from exc
  except WebResearchUnavailable as exc:
-  return JSONResponse(
-   status_code=502,
-   content={
-    "detail": str(exc),
-    "diagnostics": _public_web_research_diagnostics(exc.diagnostics),
-   },
-  )
+  # Keep this internal service result JSON-serializable and dictionary-shaped:
+  # callers such as the Operator read result["message"]. HTTP formatting belongs
+  # exclusively to the public research endpoint below.
+  return {
+   "kind": "error",
+   "message": str(exc),
+   "diagnostics": _public_web_research_diagnostics(exc.diagnostics),
+  }
 
  sources = gathered["sources"]
  evidence = []
@@ -1416,7 +1417,16 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
 @app.post("/api/v1/research/web")
 async def research_web_endpoint(request: WebResearchRequest):
  """Run live, cited web research or read up to three user-supplied public website URLs."""
- return await run_web_research(request.query, request.urls, request.max_sources)
+ result = await run_web_research(request.query, request.urls, request.max_sources)
+ if result.get("kind") == "error":
+  return JSONResponse(
+   status_code=502,
+   content={
+    "detail": result["message"],
+    "diagnostics": result.get("diagnostics", {}),
+   },
+  )
+ return result
 
 
 @app.get("/api/v1/research/web/providers")
