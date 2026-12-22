@@ -596,3 +596,57 @@ def test_fetch_page_reports_blocked_status_without_claiming_read(monkeypatch):
     assert result["fetch_status"] == "website_blocked_or_access_restricted"
     assert result["http_status"] == 403
     assert "HTTP 403" in result["fetch_error"]
+
+
+def test_fetch_page_retries_transient_http_status_then_reads_content(monkeypatch):
+    html = ("<html><head><title>OpenAI company update</title></head><body><main><article>"
+            + "<p>OpenAI announced artificial intelligence research, product and company updates for developers. </p>" * 5
+            + "</article></main></body></html>")
+    statuses = [503, 200]
+
+    class Response:
+        def __init__(self, status):
+            self.status_code = status
+            self.headers = {"content-type": "text/html; charset=utf-8"} if status == 200 else {}
+            self.encoding = "utf-8"
+
+        async def aiter_bytes(self):
+            yield html.encode()
+
+    class Stream:
+        def __init__(self, response):
+            self.response = response
+
+        async def __aenter__(self):
+            return self.response
+
+        async def __aexit__(self, *args):
+            return False
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, url):
+            return Stream(Response(statuses.pop(0)))
+
+    async def public(_url):
+        return True
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(web_research, "_check_public_url", public)
+    monkeypatch.setattr(web_research.httpx, "AsyncClient", lambda **kwargs: Client())
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    result = asyncio.run(web_research._fetch_page({
+        "title": "OpenAI update", "url": "https://example.org/openai",
+        "provider": "test", "snippet": "",
+    }))
+    assert result["fetch_status"] == "read"
+    assert result["http_status"] == 200
+    assert result["fetch_attempts"] == 2
+    assert "OpenAI" in result["page_text"]
