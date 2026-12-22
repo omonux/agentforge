@@ -64,6 +64,37 @@ def test_research_relevance_filter_rejects_search_portals_and_unrelated_results(
     }, "latest NVIDIA AI news")
 
 
+def test_research_relevance_requires_multiple_concepts_for_multi_term_queries():
+    query = "latest NVIDIA AI news"
+    assert not web_research._matches_research_query({
+        "title": "Home - SEARCH", "url": "https://www.search.org/",
+        "snippet": "AI resources and announcements"
+    }, query)
+    assert not web_research._matches_research_query({
+        "title": "AI industry update", "url": "https://example.com/ai",
+        "snippet": "General artificial intelligence news"
+    }, query)
+    assert web_research._matches_research_query({
+        "title": "NVIDIA announces new AI platform", "url": "https://nvidianews.nvidia.com/news/ai-platform",
+        "snippet": "NVIDIA AI infrastructure announcement"
+    }, query)
+
+
+def test_workspace_command_routes_current_research_directly_to_live_pipeline(monkeypatch):
+    calls = []
+
+    async def fake_web(query, urls=None, max_sources=6, agent="research"):
+        calls.append(query)
+        return {"kind": "result", "message": "Verified live research.", "data": {"research_mode": "live_web"}}
+
+    monkeypatch.setattr(main, "run_web_research", fake_web)
+    result = asyncio.run(main.workspace_assistant_command(
+        main.WorkspaceAssistantRequest(message="Search the live web for the latest NVIDIA AI news")
+    ))
+    assert result["message"] == "Verified live research."
+    assert calls == ["Search the live web for the latest NVIDIA AI news"]
+
+
 def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatch):
     async def tavily(query, key, limit):
         return [{
@@ -158,8 +189,8 @@ def test_no_key_search_fallbacks_survive_duckduckgo_timeout(monkeypatch):
 
     async def good(*args, **kwargs):
         return [{
-            "title": "Independent result", "url": "https://example.org/live",
-            "snippet": "Live result from independent provider", "provider": "Bing RSS", "published": ""
+            "title": "Independent AI research result", "url": "https://example.org/live",
+            "snippet": "Live AI result from independent provider", "provider": "Bing RSS", "published": ""
         }]
 
     async def fetch(source):

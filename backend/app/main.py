@@ -1290,14 +1290,26 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   return _create_agent_orchestration_response(req.message)
  if is_brand_identity_question(req.message):
   return brand_identity_response()
- # Read-only progress requests have no creation verb and are handled separately.
- if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent)\b",q):
+ # Internal workspace status and orchestration progress take precedence over
+ # broad freshness words such as "current" and "latest".
+ if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent|latest)\b",q):
   recent = list_agent_orchestrations(db, limit=10)
   lines = []
   for item in recent:
    lines.append(f"{item['id']}: {item['status']}")
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
-  return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
+  return {"kind":"result","message":"\\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
+ status_requested = bool(
+  re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
+  or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
+  or q in ("status","health","overview","workspace status","agentforge status")
+ )
+ if status_requested:
+  return {"kind":"result","message":"AgentForge workspace is available. I can inspect paper-trading status and portfolio, start/stop the paper engine with your confirmation, run one paper cycle with confirmation, and help navigate rooms. Publishing, payments, secrets and live orders are not enabled through this assistant.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
+ # Explicit current/website research must enter the live source pipeline.
+ if is_web_research_request(req.message):
+  return await run_web_research(req.message)
+
  if re.search(r"\b(stop|pause|halt)\b.*\b(trad|engine)",q):
   if not req.confirm:
    return {"kind":"confirmation","action":"stop_paper","message":"Stop the automatic paper-trading engine? This does not close existing positions."}
@@ -1344,6 +1356,8 @@ def research_web_provider_status():
    "brave_search": bool(secret_or_env("brave_search_api_key", "BRAVE_SEARCH_API_KEY")),
    "serper": bool(secret_or_env("serper_api_key", "SERPER_API_KEY")),
    "duckduckgo_fallback": True,
+   "bing_rss_free": True,
+   "google_news_rss_free": True,
   },
   "public_page_reading": True,
   "limits": {"max_sources": 8, "max_direct_urls": 3, "max_pages_read_per_request": 4},
