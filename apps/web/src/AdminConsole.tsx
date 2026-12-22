@@ -69,17 +69,17 @@ export default function AdminConsole() {
 
       <section className="panel" style={{ padding: 22 }}>
         <h3>Workspace inventory</h3>
-        <div className="operator-history">{countEntries.map(([name, count]) => <div key={name}><Database size={16}/><span><b>{name.replaceAll("_", " ")}</b><small>Stored records</small></span><strong>{count}</strong></div>)}</div>
+        <div className="operator-history">{countEntries.map(([name, count]) => <div key={name}><Database size={16}/><span><b>{name.replace(/_/g, " ")}</b><small>Stored records</small></span><strong>{count}</strong></div>)}</div>
       </section>
 
       <section className="panel" style={{ padding: 22 }}>
         <h3>Permission and capability status</h3>
-        <div className="operator-history">{capabilities.map(([name, enabled]) => <div key={name}><ShieldCheck size={16}/><span><b>{name.replaceAll("_", " ")}</b><small>{enabled ? "Available in this release" : "Not enabled in this release"}</small></span><strong>{enabled ? "ON" : "OFF"}</strong></div>)}</div>
+        <div className="operator-history">{capabilities.map(([name, enabled]) => <div key={name}><ShieldCheck size={16}/><span><b>{name.replace(/_/g, " ")}</b><small>{enabled ? "Available in this release" : "Not enabled in this release"}</small></span><strong>{enabled ? "ON" : "OFF"}</strong></div>)}</div>
       </section>
 
       <section className="panel" style={{ padding: 22 }}>
         <h3>Integration connections</h3>
-        {snapshot.integrations.length ? <div className="operator-history">{snapshot.integrations.map(item => <div key={item.name}><KeyRound size={16}/><span><b>{item.name.replaceAll("_", " ")}</b><small>Credential material is never returned</small></span><strong>{item.configured ? "Configured" : "Missing"}</strong></div>)}</div> : <p>No saved integration credentials were detected.</p>}
+        {snapshot.integrations.length ? <div className="operator-history">{snapshot.integrations.map(item => <div key={item.name}><KeyRound size={16}/><span><b>{item.name.replace(/_/g, " ")}</b><small>Credential material is never returned</small></span><strong>{item.configured ? "Configured" : "Missing"}</strong></div>)}</div> : <p>No saved integration credentials were detected.</p>}
       </section>
 
       <section className="panel" style={{ padding: 22 }}>
