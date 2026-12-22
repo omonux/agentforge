@@ -15,6 +15,7 @@ from .omonux_universe import UNIVERSE_SYMBOLS, scan_market_universe
 from .omonux_live_books import scan_live_books
 from .omonux_council import run_council
 from .omonux_research import router as omonux_research_router
+from .omonux_market_intelligence import router as market_intelligence_router
 from pathlib import Path
 from .database import connect as connect_database, integrity_error_types, is_postgres
 from datetime import datetime, timezone
@@ -165,6 +166,7 @@ async def life(app):
    except asyncio.CancelledError: pass
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
 app.include_router(omonux_research_router)
+app.include_router(market_intelligence_router)
 app.include_router(forex_router)
 app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in os.getenv("CORS_ORIGINS","http://localhost:5173").split(",")],allow_methods=["*"],allow_headers=["*"],allow_credentials=True)
 class Task(BaseModel):
