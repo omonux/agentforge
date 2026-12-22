@@ -1,0 +1,321 @@
+"""Durable, reviewable multi-agent task orchestration for AgentForge.
+
+This module only creates internal specialist tasks. It never publishes, sends
+messages, spends money, accesses secrets, or places trades.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+
+
+AGENT_ORDER = ("research", "sales", "content", "support", "automation")
+
+AGENT_WORK = {
+    "research": (
+        "Research the Nigerian and international AI automation/SaaS markets. "
+        "Compare competitors, target segments, customer demand, positioning and pricing. "
+        "Distinguish sourced facts from estimates and assumptions. Do not invent live research."
+    ),
+    "sales": (
+        "Build a practical B2B customer acquisition and sales strategy for AgentForge. "
+        "Define ideal customer profiles, pain points, positioning, lead qualification, "
+        "outreach sequence, demo approach, objections and measurable funnel KPIs. Use the "
+        "Research agent's verified findings where supplied; label assumptions."
+    ),
+    "content": (
+        "Prepare a 30-day AgentForge marketing content calendar for business buyers. "
+        "Include platform, content format, topic, hook, key message and call to action for "
+        "each day. Include TikTok, YouTube, LinkedIn and Instagram. Keep everything as "
+        "unpublished drafts and align it with the research and sales positioning."
+    ),
+    "support": (
+        "Design a customer support and onboarding system for business SaaS customers. "
+        "Cover onboarding stages, first-run checklist, help categories, response standards, "
+        "escalation rules, customer feedback and retention signals. Do not invent existing "
+        "policies or claim integrations are connected."
+    ),
+    "automation": (
+        "Design internal workflows that connect Research, Sales, Content and Support. "
+        "Specify triggers, inputs, outputs, dependencies, failure/retry handling, audit logs "
+        "and human approval gates. Use only capabilities currently evidenced in the supplied "
+        "context; label integrations that still need to be built. Do not run external actions."
+    ),
+}
+
+DEPENDENCIES = {
+    "research": [],
+    "sales": ["research"],
+    "content": ["research", "sales"],
+    "support": ["research", "sales"],
+    "automation": ["research", "sales", "content", "support"],
+}
+
+
+def is_orchestration_request(message: str) -> bool:
+    """Recognize explicit multi-agent requests before generic status/tool routing."""
+    text = (message or "").strip().lower()
+    if not text:
+        return False
+    action = re.search(
+        r"\b(create|build|launch|make|prepare|plan|coordinate|assign|organize|run|execute)\b",
+        text,
+    )
+    if not action:
+        return False
+    explicit = re.search(
+        r"\b(orchestrat(?:e|or|ion|ing)|multi[- ]agent|all\s+(?:five|configured|available)\s+agents|"
+        r"five\s+(?:configured\s+)?(?:specialist\s+)?agents|each\s+(?:of\s+)?(?:the\s+)?"
+        r"(?:five\s+)?(?:configured\s+)?specialist\s+agents|coordinate\s+(?:all|the)\s+agents)\b",
+        text,
+    )
+    mentioned = sum(
+        bool(re.search(rf"\b{agent}\b", text))
+        for agent in AGENT_ORDER
+    )
+    return bool(explicit or mentioned >= 3)
+
+
+def ensure_orchestration_tables(db) -> None:
+    with db() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS orchestrations ("
+            "id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL, "
+            "status TEXT NOT NULL, error TEXT, created TEXT NOT NULL, updated TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS orchestration_task_links ("
+            "orchestration_id TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE, "
+            "agent TEXT NOT NULL, dependencies TEXT NOT NULL, sequence INTEGER NOT NULL, "
+            "PRIMARY KEY(orchestration_id, task_id))"
+        )
+
+
+def recover_interrupted_orchestrations(db, stamp) -> None:
+    """Requeue interrupted internal AI work after a process restart."""
+    ensure_orchestration_tables(db)
+    now = stamp()
+    with db() as conn:
+        conn.execute(
+            "UPDATE tasks SET status='queued', result=NULL, error=NULL "
+            "WHERE status='running' AND id IN "
+            "(SELECT task_id FROM orchestration_task_links)"
+        )
+        conn.execute(
+            "UPDATE orchestrations SET status='queued', updated=? WHERE status='running'",
+            (now,),
+        )
+
+
+def _task_prompt(agent: str, objective: str) -> str:
+    # Keep the full original request in every specialist task so no intent is lost.
+    return (
+        f"Your specialist assignment: {AGENT_WORK[agent]}\n\n"
+        "Coordination rules: return a useful, structured deliverable; separate verified "
+        "facts from assumptions; state missing inputs and integrations; do not claim "
+        "external actions or research sources that were not actually used. This is a draft "
+        "for human review.\n\n"
+        "Original user objective (preserve in full):\n"
+        f"{objective.strip()}"
+    )[:12000]
+
+
+def create_orchestration(message: str, db, stamp, configured_agents) -> dict:
+    """Persist one orchestration and its five specialist task records atomically."""
+    ensure_orchestration_tables(db)
+    configured = set(configured_agents)
+    agents = [agent for agent in AGENT_ORDER if agent in configured]
+    if len(agents) < 2:
+        raise ValueError("At least two configured specialist agents are required.")
+
+    now = stamp()
+    orchestration_id = str(uuid.uuid4())
+    title = "AgentForge SaaS launch — coordinated specialist plan"
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO orchestrations(id,title,objective,status,error,created,updated) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (orchestration_id, title, message.strip(), "queued", None, now, now),
+        )
+        for sequence, agent in enumerate(agents):
+            task_id = str(uuid.uuid4())
+            dependencies = [dep for dep in DEPENDENCIES[agent] if dep in agents]
+            task_title = f"AgentForge SaaS launch — {agent.title()} deliverable"
+            conn.execute(
+                "INSERT INTO tasks(id,agent,title,prompt,status,result,error,created) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (task_id, agent, task_title, _task_prompt(agent, message), "queued", None, None, now),
+            )
+            conn.execute(
+                "INSERT INTO orchestration_task_links"
+                "(orchestration_id,task_id,agent,dependencies,sequence) VALUES(?,?,?,?,?)",
+                (orchestration_id, task_id, agent, json.dumps(dependencies), sequence),
+            )
+    return get_orchestration(orchestration_id, db)
+
+
+def get_orchestration(orchestration_id: str, db):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM orchestrations WHERE id=?", (orchestration_id,)
+        ).fetchone()
+        if not row:
+            return None
+        orchestration = dict(row)
+        rows = conn.execute(
+            "SELECT l.agent,l.dependencies,l.sequence,t.id,t.title,t.status,t.result,t.error,t.created "
+            "FROM orchestration_task_links l JOIN tasks t ON t.id=l.task_id "
+            "WHERE l.orchestration_id=? ORDER BY l.sequence",
+            (orchestration_id,),
+        ).fetchall()
+    task_items = []
+    for item in rows:
+        task = dict(item)
+        try:
+            task["dependencies"] = json.loads(task.pop("dependencies") or "[]")
+        except (TypeError, ValueError):
+            task["dependencies"] = []
+        task_items.append(task)
+    orchestration["tasks"] = task_items
+    orchestration["task_count"] = len(task_items)
+    return orchestration
+
+
+def list_orchestrations(db, limit: int = 20):
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id FROM orchestrations ORDER BY created DESC LIMIT ?",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+    return [get_orchestration(row["id"], db) for row in rows]
+
+
+async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, stamp):
+    task_id = task["id"]
+    with db() as conn:
+        conn.execute("UPDATE tasks SET status='running',error=NULL WHERE id=?", (task_id,))
+
+    prompt = task["prompt"]
+    if dependency_results:
+        context = "\n\nVerified internal outputs from prerequisite specialists (use as context; "
+        context += "preserve uncertainty and do not treat estimates as sourced facts):\n"
+        for agent, result in dependency_results.items():
+            context += f"\n--- {agent.title()} output ---\n{result[:2200]}\n"
+        prompt = (prompt + context)[:12000]
+
+    try:
+        result = await ask(task["agent"], prompt)
+        if not isinstance(result, str):
+            result = str(result)
+        with db() as conn:
+            conn.execute(
+                "UPDATE tasks SET status='completed',result=?,error=NULL WHERE id=?",
+                (result[:30000], task_id),
+            )
+        return "completed"
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # Do not persist provider exception text: it can contain sensitive request data.
+        error = f"Specialist execution failed ({type(exc).__name__}). Retry after checking AI provider configuration."
+        with db() as conn:
+            conn.execute(
+                "UPDATE tasks SET status='failed',error=? WHERE id=?", (error, task_id)
+            )
+        return "failed"
+
+
+async def process_orchestration(orchestration_id: str, db, ask, stamp):
+    orchestration = get_orchestration(orchestration_id, db)
+    if not orchestration or orchestration["status"] in ("completed", "partial", "failed"):
+        return orchestration
+    with db() as conn:
+        conn.execute(
+            "UPDATE orchestrations SET status='running',error=NULL,updated=? WHERE id=?",
+            (stamp(), orchestration_id),
+        )
+
+    while True:
+        current = get_orchestration(orchestration_id, db)
+        by_agent = {task["agent"]: task for task in current["tasks"]}
+        ready = []
+        changed = False
+        for task in current["tasks"]:
+            if task["status"] != "queued":
+                continue
+            dependency_states = [
+                by_agent[dep]["status"] for dep in task["dependencies"] if dep in by_agent
+            ]
+            if any(state in ("failed", "blocked") for state in dependency_states):
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE tasks SET status='blocked',error=? WHERE id=?",
+                        ("A prerequisite specialist task did not complete.", task["id"]),
+                    )
+                changed = True
+            elif all(state == "completed" for state in dependency_states):
+                ready.append(task)
+
+        if changed:
+            continue
+        if not ready:
+            remaining = [t for t in current["tasks"] if t["status"] in ("queued", "running")]
+            if remaining:
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE tasks SET status='blocked',error=? WHERE id=? AND status='queued'",
+                        ("Unresolvable orchestration dependency; manual review required.", t["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE orchestrations SET status='failed',error=?,updated=? WHERE id=?",
+                        ("Dependency graph could not be completed.", stamp(), orchestration_id),
+                    )
+                return get_orchestration(orchestration_id, db)
+            statuses = [t["status"] for t in current["tasks"]]
+            final_status = "completed" if statuses and all(s == "completed" for s in statuses) else (
+                "partial" if any(s == "completed" for s in statuses) else "failed"
+            )
+            with db() as conn:
+                conn.execute(
+                    "UPDATE orchestrations SET status=?,updated=? WHERE id=?",
+                    (final_status, stamp(), orchestration_id),
+                )
+            return get_orchestration(orchestration_id, db)
+
+        dependency_results = {}
+        for task in ready:
+            for dep in task["dependencies"]:
+                dep_task = by_agent.get(dep)
+                if dep_task and dep_task.get("result"):
+                    dependency_results[dep] = dep_task["result"]
+
+        # Only tasks whose dependencies are already complete run together.
+        await asyncio.gather(*[
+            _execute_ready_task(
+                task,
+                {dep: by_agent[dep]["result"] for dep in task["dependencies"]
+                 if dep in by_agent and by_agent[dep].get("result")},
+                db, ask, stamp,
+            )
+            for task in ready
+        ])
+
+
+async def orchestration_worker(db, ask, stamp, poll_seconds: int = 2):
+    """Background queue worker; interrupted work is recovered on application startup."""
+    while True:
+        try:
+            with db() as conn:
+                rows = conn.execute(
+                    "SELECT id FROM orchestrations WHERE status='queued' ORDER BY created LIMIT 5"
+                ).fetchall()
+            for row in rows:
+                await process_orchestration(row["id"], db, ask, stamp)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A bad orchestration must not crash the API process or unrelated workers.
+            pass
+        await asyncio.sleep(max(1, int(poll_seconds)))
