@@ -332,6 +332,7 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
    "provider_errors": gathered.get("provider_errors", []),
    "pages_read": gathered.get("pages_read", 0),
    "page_fetch_failures": gathered.get("page_fetch_failures", 0),
+   "diagnostics": gathered.get("diagnostics", {}),
    "research_mode": "live_web",
    "specialist": agent,
   },
