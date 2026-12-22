@@ -209,10 +209,10 @@ def _matches_research_query(source: dict[str, str], query: str) -> bool:
     # metadata and article bodies frequently alternate between these forms;
     # treating them as separate concepts caused relevant pages to be dropped.
     aliases = {
-        "ai": (r"\\bai\\b", r"\\bartificial intelligence\\b"),
-        "llm": (r"\\bllm\\b", r"\\blarge language models?\\b"),
-        "genai": (r"\\bgen ?ai\\b", r"\\bgenerative artificial intelligence\\b"),
-        "ml": (r"\\bml\\b", r"\\bmachine learning\\b"),
+        "ai": (r"\bai\\b", r"\bartificial intelligence\\b"),
+        "llm": (r"\bllm\\b", r"\blarge language models?\\b"),
+        "genai": (r"\bgen ?ai\\b", r"\bgenerative artificial intelligence\\b"),
+        "ml": (r"\bml\\b", r"\bmachine learning\\b"),
     }
     def term_is_present(term: str) -> bool:
         patterns = aliases.get(term, (r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])",))
