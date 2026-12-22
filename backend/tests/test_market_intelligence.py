@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 
 from app.omonux_market_intelligence import (
@@ -32,8 +33,7 @@ def test_strength_uses_completed_candles_and_returns_indicators():
     assert result["evidence_candles"] == 40
 
 
-@pytest.mark.asyncio
-async def test_quote_fails_over_to_next_provider(monkeypatch):
+def test_quote_fails_over_to_next_provider(monkeypatch):
     calls = []
     async def fake(provider, base, quote):
         calls.append(provider)
@@ -44,7 +44,7 @@ async def test_quote_fails_over_to_next_provider(monkeypatch):
         raise AssertionError("should stop after first valid source")
     monkeypatch.setattr("app.omonux_market_intelligence._provider_quote", fake)
     _FAILURES.pop("binance", None)
-    result = await get_market_quote("BTCUSDT")
+    result = asyncio.run(get_market_quote("BTCUSDT"))
     assert result["price"] == 100.0
     assert result["source"] == "bybit"
     assert result["failover_used"] is True
