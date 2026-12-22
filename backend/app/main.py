@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -353,13 +354,13 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
  except ValueError as exc:
   raise HTTPException(400, str(exc)) from exc
  except WebResearchUnavailable as exc:
-  raise HTTPException(
-   502,
-   detail={
-    "message": str(exc),
+  return JSONResponse(
+   status_code=502,
+   content={
+    "detail": str(exc),
     "diagnostics": _public_web_research_diagnostics(exc.diagnostics),
    },
-  ) from exc
+  )
 
  sources = gathered["sources"]
  evidence = []
