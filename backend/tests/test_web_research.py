@@ -549,7 +549,7 @@ def test_fetch_page_follows_redirect_and_records_final_url(monkeypatch):
             return Stream(Response(200, {"content-type": "text/html; charset=utf-8"}, html.encode()))
 
     async def public(_url):
-        return True
+        return True, "", ""
 
     monkeypatch.setattr(web_research, "_check_public_url", public)
     monkeypatch.setattr(web_research.httpx, "AsyncClient", lambda **kwargs: Client())
@@ -586,7 +586,7 @@ def test_fetch_page_reports_blocked_status_without_claiming_read(monkeypatch):
             return Stream()
 
     async def public(_url):
-        return True
+        return True, "", ""
 
     monkeypatch.setattr(web_research, "_check_public_url", public)
     monkeypatch.setattr(web_research.httpx, "AsyncClient", lambda **kwargs: Client())
@@ -634,7 +634,7 @@ def test_fetch_page_retries_transient_http_status_then_reads_content(monkeypatch
             return Stream(Response(statuses.pop(0)))
 
     async def public(_url):
-        return True
+        return True, "", ""
 
     async def no_sleep(_seconds):
         return None
