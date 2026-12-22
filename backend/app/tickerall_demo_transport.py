@@ -97,8 +97,10 @@ async def read_demo_trade_history(account_id: str, *, from_time: str | None = No
         page = await _request("GET", path)
         if not isinstance(page, dict) or not isinstance(page.get("trades"), list):
             raise BrokerUnavailable("TickerAll trade-history response missing trades list")
-        if page.get("coverage") == "partial":
-            raise BrokerUnavailable("TickerAll trade history is partial; reconciliation blocked")
+        if page.get("coverage") is not None:
+            raise BrokerUnavailable("TickerAll trade history coverage is not complete; reconciliation blocked")
+        if not isinstance(page.get("hasMore"), bool):
+            raise BrokerUnavailable("TickerAll history pagination status is missing")
         if any(not isinstance(row, dict) for row in page["trades"]):
             raise BrokerUnavailable("TickerAll trade-history row malformed")
         all_trades.extend(page["trades"])
