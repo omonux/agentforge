@@ -161,6 +161,9 @@ def list_connections():
             fields.append({**field,"configured":(field["name"] in saved or bool(os.getenv(ENV_FALLBACKS.get(field["name"], ""), "").strip()))})
         required = [f for f in fields if f["required"]]
         configured = all(f["configured"] for f in required) if required else any(f["configured"] for f in fields)
+        # The general research module always has its no-key DuckDuckGo fallback.
+        if service["id"] == "web_research":
+            configured = True
         groups.append({**service,"configured":configured,"fields":fields,
                        "check":checks.get(service["id"])})
     return {"encryption_ready":encryption_ready,
@@ -268,8 +271,6 @@ async def test_connection(service_id: str):
             tavily=read_secret("tavily_api_key") or os.getenv("TAVILY_API_KEY","")
             brave=read_secret("brave_search_api_key") or os.getenv("BRAVE_SEARCH_API_KEY","")
             serper=read_secret("serper_api_key") or os.getenv("SERPER_API_KEY","")
-            if not any((tavily,brave,serper)):
-                raise HTTPException(409,"Connect at least one search provider. DuckDuckGo fallback is available without a key, but this test checks saved provider credentials.")
             result=await search_and_read_web(
                 "AgentForge live web research provider connection test",
                 tavily_api_key=tavily,brave_search_api_key=brave,serper_api_key=serper,max_sources=2,
