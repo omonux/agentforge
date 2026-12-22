@@ -185,3 +185,82 @@ footer { padding: 18px 38px 82px; font-size: 11px; }
   .headright { gap: 6px !important; }
   .searchtrigger { padding: 7px; }
 }
+
+
+/* Reliable workspace scrolling: keep the document as the vertical scroll owner. */
+html,
+body,
+#root {
+  min-height: 100%;
+  height: auto;
+  overflow-x: clip;
+  overflow-y: auto;
+}
+
+body {
+  overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.app {
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: auto;
+  overflow: visible;
+}
+
+.app main {
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: auto;
+  min-width: 0;
+}
+
+.app .content {
+  flex: 1 0 auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+.app .side {
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.app .sidebottom {
+  flex-shrink: 0;
+}
+
+.operator-page,
+.operator-work,
+.operator-panel {
+  min-width: 0;
+}
+
+.operator-output {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 720px) {
+  .app .side {
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-gutter: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app main {
+    min-height: 0;
+  }
+
+  .app .content {
+    padding-bottom: max(112px, env(safe-area-inset-bottom) + 96px);
+  }
+}
