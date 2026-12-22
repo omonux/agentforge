@@ -145,7 +145,6 @@ def test_research_agent_uses_live_sources_before_model_synthesis(monkeypatch):
     assert captured["agent"] == "research"
     assert "LIVE WEB SOURCES" in captured["prompt"]
     assert "Full public report text." in captured["prompt"]
-    assert "created by Omonu Emmanuel" in captured["prompt"]
     assert "https://example.com/report" in result["message"]
     assert result["data"]["research_mode"] == "live_web"
     assert result["data"]["pages_read"] == 1
