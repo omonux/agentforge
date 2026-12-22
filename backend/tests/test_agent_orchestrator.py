@@ -1,0 +1,143 @@
+import time
+
+from fastapi.testclient import TestClient
+from app import main
+
+
+def login(client, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "agent-orchestration-session-secret-0123456789")
+    monkeypatch.setenv("ADMIN_PASSWORD", "agent-orchestration-test-password")
+    monkeypatch.setenv("ADMIN_PASSWORD_SALT", "agent-orchestration-salt-0123456789")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    response = client.post("/api/v1/auth/login", json={
+        "username": "owner", "password": "agent-orchestration-test-password"
+    })
+    assert response.status_code == 200
+    client.headers.update({"X-CSRF-Token": client.cookies["agentforge_csrf"]})
+
+
+def test_multi_agent_request_creates_and_executes_five_dependent_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration.db")
+    calls = []
+
+    async def fake_ask(agent, prompt):
+        calls.append((agent, prompt))
+        return f"Verified internal draft result from {agent}."
+
+    monkeypatch.setattr(main, "ask", fake_ask)
+
+    objective = (
+        "Act as the central AgentForge orchestrator. I want to launch AgentForge as a "
+        "business SaaS platform. Create a coordinated project plan using all five configured "
+        "specialist agents: Research should investigate Nigerian and international AI automation "
+        "markets, competitors, pricing and demand; Sales should design customer acquisition; "
+        "Content should prepare a 30-day marketing plan; Support should design onboarding; "
+        "Automation should connect the departments. Save every task and report dependencies."
+    )
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={"message": objective})
+        assert response.status_code == 200
+        payload = response.json()
+        data = payload["data"]
+        assert data["task_count"] == 5
+        assert data["orchestration_id"]
+        assert len({task["id"] for task in data["tasks"]}) == 5
+        assert {task["agent"] for task in data["tasks"]} == {
+            "research", "sales", "content", "support", "automation"
+        }
+
+        tasks_by_agent = {task["agent"]: task for task in data["tasks"]}
+        assert tasks_by_agent["research"]["dependencies"] == []
+        assert tasks_by_agent["sales"]["dependencies"] == ["research"]
+        assert tasks_by_agent["content"]["dependencies"] == ["research", "sales"]
+        assert tasks_by_agent["support"]["dependencies"] == ["research", "sales"]
+        assert tasks_by_agent["automation"]["dependencies"] == [
+            "research", "sales", "content", "support"
+        ]
+
+        deadline = time.monotonic() + 8
+        detail = None
+        while time.monotonic() < deadline:
+            detail_response = client.get(
+                f"/api/v1/orchestrations/{data['orchestration_id']}"
+            )
+            assert detail_response.status_code == 200
+            detail = detail_response.json()
+            if detail["status"] in ("completed", "partial", "failed"):
+                break
+            time.sleep(0.05)
+
+        assert detail["status"] == "completed"
+        assert all(task["status"] == "completed" for task in detail["tasks"])
+        assert {agent for agent, _ in calls} == {
+            "research", "sales", "content", "support", "automation"
+        }
+        for _, prompt in calls:
+            assert objective in prompt
+        assert all(task["result"].startswith("Verified internal draft result") for task in detail["tasks"])
+
+        saved_tasks = client.get("/api/v1/tasks").json()
+        saved_ids = {task["id"] for task in saved_tasks}
+        assert {task["id"] for task in detail["tasks"]} <= saved_ids
+        assert client.get("/api/v1/orchestrations").status_code == 200
+        progress = client.post("/api/v1/assistant/command", json={
+            "message": "Show me the latest orchestration progress."
+        })
+        assert progress.status_code == 200
+        assert progress.json()["data"]["orchestrations"][0]["id"] == data["orchestration_id"]
+        assert "research:" in progress.json()["message"]
+
+
+def test_workspace_status_question_does_not_create_orchestration(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-status.db")
+
+    async def unexpected_ask(*args, **kwargs):
+        raise AssertionError("A simple status request should not invoke the model planner.")
+
+    monkeypatch.setattr(main, "ask", unexpected_ask)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={
+            "message": "Show AgentForge workspace status."
+        })
+        assert response.status_code == 200
+        assert "workspace is available" in response.json()["message"].lower()
+        assert client.get("/api/v1/orchestrations").json() == []
+
+
+def test_failed_prerequisite_blocks_dependent_specialists(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-failure.db")
+    calls = []
+
+    async def failing_research(agent, prompt):
+        calls.append(agent)
+        if agent == "research":
+            raise RuntimeError("provider unavailable")
+        return f"Unexpected dependent result from {agent}."
+
+    monkeypatch.setattr(main, "ask", failing_research)
+    objective = (
+        "Act as the central AgentForge orchestrator. Create a coordinated project plan "
+        "using all five configured specialist agents: research, sales, content, support "
+        "and automation. Save all five tasks and coordinate their dependencies."
+    )
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        created = client.post("/api/v1/assistant/command", json={"message": objective}).json()
+        orchestration_id = created["data"]["orchestration_id"]
+
+        deadline = time.monotonic() + 8
+        detail = None
+        while time.monotonic() < deadline:
+            detail = client.get(f"/api/v1/orchestrations/{orchestration_id}").json()
+            if detail["status"] in ("completed", "partial", "failed"):
+                break
+            time.sleep(0.05)
+
+        assert detail["status"] == "failed"
+        states = {item["agent"]: item["status"] for item in detail["tasks"]}
+        assert states["research"] == "failed"
+        assert all(states[name] == "blocked" for name in ("sales", "content", "support", "automation"))
+        assert calls == ["research"]

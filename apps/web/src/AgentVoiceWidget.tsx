@@ -3,7 +3,7 @@ import { AudioLines, Check, Mic, MicOff, Send, Volume2, VolumeX, X } from "lucid
 import { API, apiFetch } from "./api";
 import "./agent-voice.css";
 
-type TaskReply = { result?: unknown; status?: string; error?: unknown; detail?: unknown };
+type TaskReply = { kind?: "result" | "confirmation"; action?: string; message?: unknown; data?: Record<string, any>; result?: unknown; status?: string; error?: unknown; detail?: unknown };
 function readable(value: unknown): string {
   if (typeof value === "string") return value;
   if (value == null) return "";
@@ -29,6 +29,7 @@ export default function AgentVoiceWidget() {
   const [voiceName, setVoiceName] = useState("");
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [error, setError] = useState("");
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
   const speechRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -104,7 +105,7 @@ export default function AgentVoiceWidget() {
     try { recognition.start(); } catch { setError("Could not start the microphone. Check microphone permissions and try again."); setListening(false); }
   }
 
-  async function askAgent(promptValue: string) {
+  async function askAgent(promptValue: string, confirmed = false) {
     const prompt = promptValue.trim();
     if (!prompt || busy) return;
     setQuestion("");
@@ -112,7 +113,7 @@ export default function AgentVoiceWidget() {
     stopSpeaking();
     recognitionRef.current?.stop();
     setListening(false);
-    setTurns(prev => [...prev, { role: "user", text: prompt }]);
+    if (!confirmed) setTurns(prev => [...prev, { role: "user", text: prompt }]);
     if (prompt.length < 3) {
       const reply = "Please type at least three characters so I can understand your request.";
       setTurns(prev => [...prev, { role: "assistant", text: reply }]);
@@ -121,21 +122,29 @@ export default function AgentVoiceWidget() {
     }
     setBusy(true);
     try {
-      const response = await apiFetch(API + "/api/v1/tasks", {
+      const response = await apiFetch(API + "/api/v1/assistant/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent: "research", title: prompt.slice(0, 110) || "Voice assistant request", prompt })
+        body: JSON.stringify({ message: prompt, confirm: confirmed })
       });
       const data = await response.json() as TaskReply;
       if (!response.ok) {
         const detail = readable(data.detail) || readable(data.error);
-        if (response.status === 429 || /AI provider HTTP 429/i.test(detail)) throw new Error("The AI provider has reached a rate or usage limit. Check your OpenAI API billing and project limits, then try again later.");
+        if (response.status === 429 || /AI provider HTTP 429/i.test(detail)) throw new Error("The configured AI provider has reached a rate or usage limit. Check its usage limits, then try again later.");
         if (response.status === 422) throw new Error("Please enter a longer message (at least three characters).");
         if (response.status === 401) throw new Error("Your AgentForge session has expired. Refresh the page and sign in again.");
         throw new Error(detail || "The request could not be completed.");
       }
-      const reply = readable(data.result);
-      if (data.status !== "completed" || !reply) throw new Error("The task was saved, but no completed answer was returned. Check your AgentForge task history.");
+      if (data.kind === "confirmation") {
+        setPendingPrompt(prompt);
+        const reply = readable(data.message) || "This paper action needs your confirmation.";
+        setTurns(prev => [...prev, { role: "assistant", text: reply }]);
+        speak(reply);
+        return;
+      }
+      setPendingPrompt(null);
+      const reply = readable(data.message) || readable(data.result);
+      if (!reply) throw new Error("The assistant returned no response. Check the AgentForge task and orchestration history.");
       setTurns(prev => [...prev, { role: "assistant", text: reply }]);
       speak(reply);
     } catch (e) {
@@ -177,6 +186,13 @@ export default function AgentVoiceWidget() {
           {busy && <div className="af-turn assistant"><span className="af-turn-label">AGENTFORGE</span><p className="af-thinking-dots"><i/><i/><i/></p></div>}
         </div>
         {turns.length === 1 && <div className="af-suggestions"><span>TRY ASKING</span><div><button onClick={() => void askAgent("Help me plan my next project.")}>Plan a project</button><button onClick={() => void askAgent("Give me three practical ways to grow my business.")}>Grow my business</button><button onClick={() => void askAgent("Explain what my AgentForge workspace can do.")}>Explore AgentForge</button></div></div>}
+        {pendingPrompt && <div className="af-inline-error" role="group" aria-label="Confirm paper action">
+          <span>This action requires your approval.</span>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button type="button" onClick={() => void askAgent(pendingPrompt, true)} disabled={busy}><Check size={14}/> Confirm paper action</button>
+            <button type="button" onClick={() => { setPendingPrompt(null); setTurns(prev => [...prev, { role: "assistant", text: "Cancelled. No change was made." }]); }}>Cancel</button>
+          </div>
+        </div>}
         {error && <div className="af-inline-error" role="alert">{error}</div>}
         <form className="af-composer" onSubmit={submit}>
           <button type="button" className={"af-mic-button" + (listening ? " recording" : "")} onClick={toggleListening} aria-label={listening ? "Stop listening" : "Speak your request"}>{listening ? <MicOff size={18}/> : <Mic size={18}/>}</button>

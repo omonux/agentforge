@@ -3,6 +3,7 @@ import { apiFetch, API } from "./api";
 import { Bot, BrainCircuit, CheckCircle2, CircleAlert, Code2, Compass, LoaderCircle, LockKeyhole, Send, ShieldCheck, Store, TrendingUp, Workflow } from "lucide-react";
 
 const departments = [
+  { id: "auto", name: "Central AI Operator", detail: "Understand your objective, route it to specialists and coordinate multi-agent work.", icon: BrainCircuit },
   { id: "research", name: "Research & Market Intelligence", detail: "Investigate markets, compare sources and prepare evidence-led reports.", icon: Compass },
   { id: "sales", name: "Sales", detail: "Qualify prospects, prepare offers and plan follow-ups.", icon: TrendingUp },
   { id: "support", name: "Customer Support", detail: "Understand customer issues and prepare accurate replies.", icon: ShieldCheck },
@@ -12,7 +13,8 @@ const departments = [
 
 export default function Operator({ onNotice }: { onNotice?: (message: string) => void }) {
   const [task, setTask] = useState("");
-  const [department, setDepartment] = useState("research");
+  const [department, setDepartment] = useState("auto");
+  const [orchestrationId, setOrchestrationId] = useState("");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
@@ -23,21 +25,47 @@ export default function Operator({ onNotice }: { onNotice?: (message: string) =>
     if (!task.trim()) return;
     setBusy(true); setError(""); setResult("");
     try {
-      const response = await apiFetch(API + "/api/v1/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agent: department, title: title.trim() || "Operator task", prompt: task.trim() }) });
+      const requestTitle = title.trim();
+      const body = department === "auto"
+        ? { message: ((requestTitle ? "Objective title: " + requestTitle + "\n\n" : "") + task.trim()).slice(0, 2000) }
+        : { agent: department, title: requestTitle || "Operator task", prompt: task.trim() };
+      const endpoint = department === "auto" ? "/api/v1/assistant/command" : "/api/v1/tasks";
+      const response = await apiFetch(API + endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "The task could not be completed.");
-      const output = typeof data.output === "string" ? data.output : typeof data.result === "string" ? data.result : JSON.stringify(data, null, 2);
-      setResult(output); setHistory(items => [{ id: data.id || Date.now(), title: title.trim() || task.trim().slice(0, 64), department, status: data.status || "completed" }, ...items].slice(0, 6));
-      onNotice?.("Operator task submitted to " + (departments.find(item => item.id === department)?.name || department) + ".");
+      const output = department === "auto"
+        ? (data.message || JSON.stringify(data, null, 2))
+        : (typeof data.output === "string" ? data.output : typeof data.result === "string" ? data.result : JSON.stringify(data, null, 2));
+      setResult(output);
+      setOrchestrationId(data.data?.orchestration_id || "");
+      setHistory(items => [{ id: data.data?.orchestration_id || data.data?.task_id || data.id || Date.now(), title: requestTitle || task.trim().slice(0, 64), department, status: data.data?.status || data.status || "submitted" }, ...items].slice(0, 6));
+      onNotice?.(department === "auto" ? "Objective sent to the Central AI Operator." : "Operator task submitted to " + (departments.find(item => item.id === department)?.name || department) + ".");
     } catch (e) { setError(e instanceof Error ? e.message : "Operator unavailable."); }
     finally { setBusy(false); }
+  };
+  const refreshOrchestration = async () => {
+    if (!orchestrationId) return;
+    try {
+      const response = await apiFetch(API + "/api/v1/orchestrations/" + orchestrationId);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not refresh orchestration.");
+      const lines = [
+        "Orchestration: " + data.id,
+        "Overall status: " + data.status,
+        ...((data.tasks || []).map((item: any) => item.agent + ": " + item.status + " · " + item.id + (item.error ? " · " + item.error : "")))
+      ];
+      setResult(lines.join("\n"));
+      setHistory(items => items.map(item => item.id === orchestrationId ? { ...item, status: data.status } : item));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not refresh orchestration.");
+    }
   };
   return <div className="operator-page">
     <style>{`.operator-page{display:grid;gap:20px}.operator-hero{position:relative;overflow:hidden;border:1px solid var(--line,#263447);border-radius:20px;padding:26px;background:linear-gradient(135deg,rgba(39,92,150,.22),rgba(22,30,48,.94));display:flex;align-items:center;justify-content:space-between;gap:20px}.operator-hero h2{font-size:26px;margin:8px 0}.operator-hero p{max-width:650px;color:var(--muted,#9eacc0);margin:0;line-height:1.6}.operator-kicker{font-size:11px;letter-spacing:1.5px;color:#8fc5ff;font-weight:800}.operator-orb{width:76px;height:76px;flex:0 0 76px;border-radius:24px;display:grid;place-items:center;background:rgba(74,151,238,.16);border:1px solid rgba(112,181,255,.4);color:#9dccff}.operator-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.operator-dept{border:1px solid var(--line,#263447);border-radius:14px;padding:16px;background:var(--panel,#111b2a);text-align:left;color:inherit;cursor:pointer}.operator-dept.selected{border-color:#65aef7;box-shadow:0 0 0 1px rgba(101,174,247,.2)}.operator-dept svg{color:#8fc5ff}.operator-dept b{display:block;margin:10px 0 6px}.operator-dept p{font-size:12px;color:var(--muted,#9eacc0);line-height:1.5;margin:0}.operator-work{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(240px,.8fr);gap:16px}.operator-panel{border:1px solid var(--line,#263447);border-radius:16px;padding:20px;background:var(--panel,#111b2a)}.operator-panel h3{margin:0 0 8px}.operator-panel label{display:block;font-size:12px;font-weight:700;margin:14px 0 7px}.operator-panel input,.operator-panel textarea{width:100%;box-sizing:border-box;border:1px solid var(--line,#34445a);border-radius:10px;background:var(--input,#0c1420);color:inherit;padding:12px;font:inherit}.operator-panel textarea{min-height:140px;resize:vertical}.operator-submit{display:inline-flex;align-items:center;gap:8px;margin-top:14px;border:0;border-radius:10px;background:#2679c9;color:white;padding:11px 16px;font-weight:700;cursor:pointer}.operator-submit:disabled{opacity:.55;cursor:wait}.operator-output{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-size:13px;max-height:420px;overflow:auto;color:var(--text,#dce7f5)}.operator-safety{display:flex;gap:9px;align-items:flex-start;font-size:12px;color:var(--muted,#9eacc0);line-height:1.5;margin-top:14px}.operator-error{color:#ff9e9e;font-size:13px}.operator-history{display:grid;gap:10px}.operator-history div{display:flex;gap:10px;align-items:center;font-size:12px}.operator-history small{display:block;color:var(--muted,#9eacc0);margin-top:3px}@media(max-width:760px){.operator-work{grid-template-columns:1fr}.operator-hero{align-items:flex-start}.operator-orb{width:54px;height:54px;flex-basis:54px}}`}</style>
     <section className="operator-hero"><div><span className="operator-kicker">OMONUX INTELLIGENCE CORE · NVIDIA READY</span><h2>AgentForge Operator</h2><p>Your central operations desk. Give it an objective and route work to the right AgentForge department. The Operator uses the AI provider configured in Connect API.</p></div><div className="operator-orb"><BrainCircuit size={36}/></div></section>
     <div><h3 style={{margin:"0 0 12px"}}>Choose a department</h3><div className="operator-grid">{departments.map(item=>{const Icon=item.icon;return <button type="button" key={item.id} className={"operator-dept "+(department===item.id?"selected":"")} onClick={()=>setDepartment(item.id)}><Icon size={20}/><b>{item.name}</b><p>{item.detail}</p></button>})}</div></div>
-    <div className="operator-work"><form className="operator-panel" onSubmit={run}><h3>Give the Operator a task</h3><p style={{fontSize:12,color:"var(--muted,#9eacc0)"}}>Describe the outcome you want. It will be sent to the selected specialist agent.</p><label htmlFor="operator-title">Task name</label><input id="operator-title" value={title} onChange={e=>setTitle(e.target.value)} placeholder="e.g. Find a profitable product opportunity"/><label htmlFor="operator-task">Your instructions</label><textarea id="operator-task" required value={task} onChange={e=>setTask(e.target.value)} placeholder="Explain what you want AgentForge to accomplish, what market or customer it should focus on, and what a useful result looks like."/><button className="operator-submit" disabled={busy||!task.trim()}>{busy?<><LoaderCircle size={16}/> Working…</>:<><Send size={16}/> Run with AgentForge</>}</button><div className="operator-safety"><LockKeyhole size={16}/> External actions, publishing, payments, live trading and production deployments are not authorized by this task form.</div>{error&&<p className="operator-error"><CircleAlert size={15}/> {error}</p>}</form>
-    <section className="operator-panel"><h3>Operator result</h3>{result?<div className="operator-output">{result}</div>:<p style={{fontSize:13,color:"var(--muted,#9eacc0)"}}>Your completed task output will appear here.</p>}<div className="operator-safety"><CheckCircle2 size={16}/> Results are returned from the existing AgentForge task service.</div><hr style={{border:0,borderTop:"1px solid var(--line,#263447)",margin:"18px 0"}}/><h3>Recent Operator runs</h3><div className="operator-history">{history.length?history.map(item=><div key={item.id}><Code2 size={16}/><span><b>{item.title}</b><small>{item.department} · {item.status}</small></span></div>):<small style={{color:"var(--muted,#9eacc0)"}}>No Operator runs in this session yet.</small>}</div></section></div>
-    <section className="operator-panel"><h3>Self-improvement & permissions</h3><p style={{fontSize:13,color:"var(--muted,#9eacc0)",lineHeight:1.6}}>The Operator page is connected to the existing task service. Source-code editing, autonomous tool execution, persistent task memory and pull-request creation still require a dedicated backend tool runner; this page does not pretend those capabilities are already active.</p><div className="operator-safety"><ShieldCheck size={16}/> Recommended policy: allow research and draft changes automatically; require your approval for code merges, production settings, deployments, customer-facing sends and financial actions.</div></section>
+    <div className="operator-work"><form className="operator-panel" onSubmit={run}><h3>Give the Operator a task</h3><p style={{fontSize:12,color:"var(--muted,#9eacc0)"}}>Start with the Central AI Operator for automatic intent routing and multi-agent coordination, or select one specialist for a focused task.</p><label htmlFor="operator-title">Task name</label><input id="operator-title" value={title} onChange={e=>setTitle(e.target.value)} placeholder="e.g. Find a profitable product opportunity"/><label htmlFor="operator-task">Your instructions</label><textarea id="operator-task" required value={task} onChange={e=>setTask(e.target.value)} placeholder="Explain what you want AgentForge to accomplish, what market or customer it should focus on, and what a useful result looks like."/><button className="operator-submit" disabled={busy||!task.trim()}>{busy?<><LoaderCircle size={16}/> Working…</>:<><Send size={16}/> Run with AgentForge</>}</button><div className="operator-safety"><LockKeyhole size={16}/> External actions, publishing, payments, live trading and production deployments are not authorized by this task form.</div>{error&&<p className="operator-error"><CircleAlert size={15}/> {error}</p>}</form>
+    <section className="operator-panel"><h3>Operator result</h3>{result?<div className="operator-output">{result}</div>:<p style={{fontSize:13,color:"var(--muted,#9eacc0)"}}>Your task or orchestration result will appear here.</p>}{orchestrationId&&<button type="button" className="operator-submit" onClick={refreshOrchestration}>Refresh coordination status</button>}<div className="operator-safety"><CheckCircle2 size={16}/> Results are returned from the existing AgentForge task service.</div><hr style={{border:0,borderTop:"1px solid var(--line,#263447)",margin:"18px 0"}}/><h3>Recent Operator runs</h3><div className="operator-history">{history.length?history.map(item=><div key={item.id}><Code2 size={16}/><span><b>{item.title}</b><small>{item.department} · {item.status}</small></span></div>):<small style={{color:"var(--muted,#9eacc0)"}}>No Operator runs in this session yet.</small>}</div></section></div>
+    <section className="operator-panel"><h3>Self-improvement & permissions</h3><p style={{fontSize:13,color:"var(--muted,#9eacc0)",lineHeight:1.6}}>The Central AI Operator routes a natural-language objective through the assistant command API. Multi-agent plans are stored as orchestrations with specialist task IDs, dependencies, execution status and results. Direct external integrations, source-code editing and persistent conversational memory remain separately permissioned capabilities and are not implied by task completion.</p><div className="operator-safety"><ShieldCheck size={16}/> Recommended policy: allow research and draft changes automatically; require your approval for code merges, production settings, deployments, customer-facing sends and financial actions.</div></section>
   </div>;
 }
