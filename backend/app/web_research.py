@@ -44,7 +44,8 @@ def is_web_research_request(message: str) -> bool:
     )
     research_verbs = re.search(
         r"\b(research|investigate|look into|compare|benchmark|verify|fact[- ]check|"
-        r"find current|find latest|latest information|up[- ]to[- ]date|current information)\b",
+        r"find current|find latest|latest information|up[- ]to[- ]date|current information|"
+        r"latest|today|current|recent developments|this week|as of)\b",
         text,
     )
     url_present = bool(re.search(r"https?://[^\s<>]+", text))
