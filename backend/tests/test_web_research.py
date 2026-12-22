@@ -67,16 +67,16 @@ def test_research_relevance_filter_rejects_search_portals_and_unrelated_results(
 def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatch):
     async def tavily(query, key, limit):
         return [{
-            "title": "Example A", "url": "https://example.com/a",
+            "title": "Current AI market report A", "url": "https://example.com/a",
             "snippet": "Tavily source A", "provider": "Tavily", "published": "2026-12-20"
         }]
 
     async def brave(query, key, limit):
         return [{
-            "title": "Example A duplicate", "url": "https://example.com/a/",
+            "title": "Current AI market report A duplicate", "url": "https://example.com/a/",
             "snippet": "Duplicate source", "provider": "Brave Search", "published": ""
         }, {
-            "title": "Example B", "url": "https://example.org/b",
+            "title": "Current AI market report B", "url": "https://example.org/b",
             "snippet": "Brave source B", "provider": "Brave Search", "published": ""
         }]
 
@@ -85,7 +85,7 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
 
     async def duckduckgo(query, limit):
         return [{
-            "title": "Example C", "url": "https://example.net/c",
+            "title": "Current AI market report C", "url": "https://example.net/c",
             "snippet": "Fallback source C", "provider": "DuckDuckGo", "published": ""
         }]
 
