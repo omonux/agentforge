@@ -708,3 +708,36 @@ def test_research_http_502_preserves_only_safe_diagnostics(monkeypatch, tmp_path
     serialized = response.text
     for forbidden in ("SECRET-KEY", "PRIVATE-TOKEN", "192.168.1.10", "DO-NOT-LEAK", "password@example.org", "Authorization"):
         assert forbidden not in serialized
+
+
+def test_internal_research_failure_returns_dict_for_operator(monkeypatch):
+    diagnostics = {"request_id": "operator-req-123", "urls_discovered": [], "page_fetches": []}
+
+    async def failed_search(*args, **kwargs):
+        raise web_research.WebResearchUnavailable(
+            "Research sources could not be verified.", diagnostics=diagnostics
+        )
+
+    monkeypatch.setattr(main, "search_and_read_web", failed_search)
+    monkeypatch.setattr(main, "secret_or_env", lambda *args: "")
+    result = asyncio.run(main.run_web_research("latest AI security news", agent="research"))
+
+    assert isinstance(result, dict)
+    assert result["kind"] == "error"
+    assert result["message"] == "Research sources could not be verified."
+    assert result["diagnostics"]["request_id"] == "operator-req-123"
+    assert not isinstance(result, main.JSONResponse)
+
+
+def test_operator_ask_returns_readable_message_when_research_fails(monkeypatch):
+    async def failed_run(*args, **kwargs):
+        return {
+            "kind": "error",
+            "message": "Research sources could not be verified.",
+            "diagnostics": {"request_id": "operator-req-456"},
+        }
+
+    monkeypatch.setattr(main, "run_web_research", failed_run)
+    monkeypatch.setattr(main, "requires_live_web", lambda *args: True)
+    result = asyncio.run(main.ask("research", "Find current AI security news"))
+    assert result == "Research sources could not be verified."
