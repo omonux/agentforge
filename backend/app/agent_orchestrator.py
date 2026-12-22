@@ -60,7 +60,7 @@ def is_orchestration_request(message: str) -> bool:
     if not text:
         return False
     action = re.search(
-        r"\b(create|build|launch|make|prepare|plan|coordinate|assign|organize|run|execute)\b",
+        r"\b(act|create|build|launch|make|prepare|plan|coordinate|delegate|assign|organize|orchestrate|run|execute)\b",
         text,
     )
     if not action:
