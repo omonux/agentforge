@@ -27,7 +27,7 @@ export default function Operator({ onNotice }: { onNotice?: (message: string) =>
     try {
       const requestTitle = title.trim();
       const body = department === "auto"
-        ? { message: (requestTitle ? "Objective title: " + requestTitle + "\n\n" : "") + task.trim() }
+        ? { message: ((requestTitle ? "Objective title: " + requestTitle + "\n\n" : "") + task.trim()).slice(0, 2000) }
         : { agent: department, title: requestTitle || "Operator task", prompt: task.trim() };
       const endpoint = department === "auto" ? "/api/v1/assistant/command" : "/api/v1/tasks";
       const response = await apiFetch(API + endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
