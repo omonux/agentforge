@@ -99,3 +99,39 @@ def test_workspace_status_question_does_not_create_orchestration(tmp_path, monke
         assert response.status_code == 200
         assert "workspace is available" in response.json()["message"].lower()
         assert client.get("/api/v1/orchestrations").json() == []
+
+
+def test_failed_prerequisite_blocks_dependent_specialists(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-failure.db")
+    calls = []
+
+    async def failing_research(agent, prompt):
+        calls.append(agent)
+        if agent == "research":
+            raise RuntimeError("provider unavailable")
+        return f"Unexpected dependent result from {agent}."
+
+    monkeypatch.setattr(main, "ask", failing_research)
+    objective = (
+        "Act as the central AgentForge orchestrator. Create a coordinated project plan "
+        "using all five configured specialist agents: research, sales, content, support "
+        "and automation. Save all five tasks and coordinate their dependencies."
+    )
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        created = client.post("/api/v1/assistant/command", json={"message": objective}).json()
+        orchestration_id = created["data"]["orchestration_id"]
+
+        deadline = time.monotonic() + 8
+        detail = None
+        while time.monotonic() < deadline:
+            detail = client.get(f"/api/v1/orchestrations/{orchestration_id}").json()
+            if detail["status"] in ("completed", "partial", "failed"):
+                break
+            time.sleep(0.05)
+
+        assert detail["status"] == "failed"
+        states = {item["agent"]: item["status"] for item in detail["tasks"]}
+        assert states["research"] == "failed"
+        assert all(states[name] == "blocked" for name in ("sales", "content", "support", "automation"))
+        assert calls == ["research"]
