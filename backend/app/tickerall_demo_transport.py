@@ -69,6 +69,49 @@ async def list_broker_symbols(account_id: str) -> dict[str, Any]:
     await get_demo_account(account_id)
     return await _request("GET", f"/v1/accounts/{_id(account_id)}/symbols")
 
+async def read_demo_positions(account_id: str) -> list[dict[str, Any]]:
+    """Read a fresh, verified MT5 demo position snapshot."""
+    account = await get_demo_account(account_id)
+    if str(account.get("broker", account.get("account", {}).get("broker", ""))).lower() != "mt5":
+        raise BrokerUnavailable("MT5 account not verified")
+    data = await _request("GET", f"/v1/accounts/{_id(account_id)}/positions")
+    rows = data if isinstance(data, list) else data.get("positions") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise BrokerUnavailable("Broker position snapshot unavailable or malformed")
+    return rows
+
+
+async def read_demo_trade_history(account_id: str, *, from_time: str | None = None) -> dict[str, Any]:
+    """Read paginated closed round-trip history; reject partial broker coverage."""
+    from urllib.parse import urlencode
+    await get_demo_account(account_id)
+    all_trades: list[dict[str, Any]] = []
+    cursor = None
+    for _ in range(20):
+        params: dict[str, Any] = {"limit": 5000, "waitMs": 4000}
+        if from_time:
+            params["from"] = from_time
+        if cursor:
+            params["cursor"] = cursor
+        path = f"/v1/accounts/{_id(account_id)}/history?{urlencode(params)}"
+        page = await _request("GET", path)
+        if not isinstance(page, dict) or not isinstance(page.get("trades"), list):
+            raise BrokerUnavailable("TickerAll trade-history response missing trades list")
+        if page.get("coverage") == "partial":
+            raise BrokerUnavailable("TickerAll trade history is partial; reconciliation blocked")
+        if any(not isinstance(row, dict) for row in page["trades"]):
+            raise BrokerUnavailable("TickerAll trade-history row malformed")
+        all_trades.extend(page["trades"])
+        if page.get("hasMore") is not True:
+            return {"trades": all_trades, "coverage": page.get("coverage"),
+                    "count": len(all_trades), "complete_page_set": True}
+        next_cursor = page.get("nextCursor")
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+            raise BrokerUnavailable("TickerAll history pagination cursor invalid")
+        cursor = next_cursor
+    raise BrokerUnavailable("TickerAll history exceeded safe pagination bound")
+
+
 async def submit_demo_market_order(account_id: str, *, symbol: str,
                                    side: str, volume: float,
                                    idempotency_key: str,
