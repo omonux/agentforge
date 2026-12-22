@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from .ai_provider_router import Provider as AIProvider, complete as complete_with_failover, status as ai_provider_status
-from .web_research import WebResearchUnavailable, format_source_list, is_web_research_request, search_and_read_web
+from .web_research import WebResearchUnavailable, format_source_list, is_web_research_request, requires_live_web, search_and_read_web
 from .agent_orchestrator import (
  create_orchestration as create_agent_orchestration,
  ensure_orchestration_tables,
@@ -342,7 +342,7 @@ async def ask(agent,prompt):
  """Route current research through live sources before language-model synthesis."""
  if agent not in AGENTS:
   raise HTTPException(400,"Unknown agent type.")
- if is_web_research_request(prompt):
+ if requires_live_web(agent, prompt):
   result = await run_web_research(prompt, agent=agent)
   return result["message"]
  return await ask_model(agent,prompt)
