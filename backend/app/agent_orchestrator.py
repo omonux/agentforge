@@ -165,7 +165,7 @@ def get_orchestration(orchestration_id: str, db):
             return None
         orchestration = dict(row)
         rows = conn.execute(
-            "SELECT l.agent,l.dependencies,l.sequence,t.id,t.title,t.status,t.result,t.error,t.created "
+            "SELECT l.agent,l.dependencies,l.sequence,t.id,t.title,t.prompt,t.status,t.result,t.error,t.created "
             "FROM orchestration_task_links l JOIN tasks t ON t.id=l.task_id "
             "WHERE l.orchestration_id=? ORDER BY l.sequence",
             (orchestration_id,),
@@ -264,10 +264,11 @@ async def process_orchestration(orchestration_id: str, db, ask, stamp):
             remaining = [t for t in current["tasks"] if t["status"] in ("queued", "running")]
             if remaining:
                 with db() as conn:
-                    conn.execute(
-                        "UPDATE tasks SET status='blocked',error=? WHERE id=? AND status='queued'",
-                        ("Unresolvable orchestration dependency; manual review required.", t["id"]),
-                    )
+                    for task in remaining:
+                        conn.execute(
+                            "UPDATE tasks SET status='blocked',error=? WHERE id=? AND status='queued'",
+                            ("Unresolvable orchestration dependency; manual review required.", task["id"]),
+                        )
                     conn.execute(
                         "UPDATE orchestrations SET status='failed',error=?,updated=? WHERE id=?",
                         ("Dependency graph could not be completed.", stamp(), orchestration_id),
