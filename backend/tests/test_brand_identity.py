@@ -36,9 +36,9 @@ def test_assistant_uses_authoritative_creator_for_common_phrasings(tmp_path, mon
             response = client.post("/api/v1/assistant/command", json={"message": question})
             assert response.status_code == 200
             data = response.json()
-            assert data["data"]["creator"] == "Emmanuel Omonu"
+            assert data["data"]["creator"] == "Omonu Emmanuel"
             assert data["data"]["developer"] == "Omonux"
-            assert "created by Emmanuel Omonu" in data["message"]
+            assert "created by Omonu Emmanuel" in data["message"]
             assert "developed by Omonux" in data["message"]
             assert "NVIDIA" in data["message"]
             assert "did not create AgentForge" in data["message"]
