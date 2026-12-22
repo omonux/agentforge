@@ -45,13 +45,6 @@ def test_admin_overview_returns_safe_inventory_and_never_secret_values(tmp_path,
     assert result["capabilities"]["configuration_mutations"] is False
     assert "NEVER-RETURN-THIS-SECRET" not in serialized
 
-    audit = admin_console.admin_audit()
+    audit = admin_console.admin_audit(limit=50)
     assert audit["count"] == 1
     assert audit["events"][0]["action"] == "admin.overview.read"
-
-
-def test_admin_audit_limit_is_bounded():
-    from fastapi import HTTPException
-    # Query validation enforces this at the HTTP boundary; direct invocation
-    # remains intentionally simple and does not accept arbitrary SQL or paths.
-    assert admin_console.admin_audit.__name__ == "admin_audit"
