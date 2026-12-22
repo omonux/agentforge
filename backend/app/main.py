@@ -1041,9 +1041,9 @@ def _create_agent_orchestration_response(user_message: str) -> dict:
 
 
 async def run_workspace_agent(user_message: str) -> dict:
+ """Execute validated, allowlisted AgentForge actions and return only verified results."""
  if is_orchestration_request(user_message):
   return _create_agent_orchestration_response(user_message)
- """Execute validated, allowlisted AgentForge actions and return only verified results."""
  try:
   plan = await _plan_workspace_action(user_message)
  except Exception:
@@ -1065,7 +1065,7 @@ async def run_workspace_agent(user_message: str) -> dict:
  if tool == "list_orchestrations":
   recent = list_agent_orchestrations(db, limit=10)
   detail = "; ".join(
-   f"{item[\"id\"]} — {item[\"status\"]} ({item[\"task_count\"]} specialist tasks)"
+   f"{item['id']} — {item['status']} ({item['task_count']} specialist tasks)"
    for item in recent
   )
   return {"kind":"result","message":message or (f"Recent orchestrations: {detail}" if recent else "There are no saved multi-agent orchestrations yet."),"data":{"orchestrations":recent}}
@@ -1154,8 +1154,8 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   recent = list_agent_orchestrations(db, limit=10)
   lines = []
   for item in recent:
-   lines.append(f"{item[\"id\"]}: {item[\"status\"]}")
-   lines.extend(f"  {task[\"agent\"]}: {task[\"status\"]} · {task[\"id\"]}" for task in item["tasks"])
+   lines.append(f"{item['id']}: {item['status']}")
+   lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
   return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
  if is_orchestration_request(req.message):
   return _create_agent_orchestration_response(req.message)
