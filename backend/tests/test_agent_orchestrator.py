@@ -141,3 +141,44 @@ def test_failed_prerequisite_blocks_dependent_specialists(tmp_path, monkeypatch)
         assert states["research"] == "failed"
         assert all(states[name] == "blocked" for name in ("sales", "content", "support", "automation"))
         assert calls == ["research"]
+
+
+def test_create_request_with_status_reporting_words_is_not_misrouted(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-route-priority.db")
+
+    async def fake_ask(agent, prompt):
+        return f"Prepared internal draft for {agent}."
+
+    monkeypatch.setattr(main, "ask", fake_ask)
+
+    # This mirrors the acceptance prompt sent through the deployed voice assistant.
+    objective = (
+        "Act as the central AgentForge orchestrator. "
+        "I want to launch AgentForge as a business SaaS platform.\n\n"
+        "Create five specialist tasks:\n"
+        "1. Research: Investigate the Nigerian and international AI automation market.\n"
+        "2. Sales: Develop a B2B customer acquisition strategy.\n"
+        "3. Content: Create a 30-day marketing plan.\n"
+        "4. Support: Design customer onboarding and support.\n"
+        "5. Automation: Connect the departments through internal workflows.\n\n"
+        "Save all five tasks, execute their AI assignments in dependency order, and report:\n"
+        "- Each task ID\n"
+        "- Assigned specialist\n"
+        "- Dependencies\n"
+        "- Current status\n"
+        "- Completed results\n"
+        "- Failed or blocked tasks\n\n"
+        "Preserve the full objective. Do not invent research or claim external actions. "
+        "Do not publish, spend money, send messages or place trades."
+    )
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={"message": objective})
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["task_count"] == 5
+        assert data["orchestration_id"]
+        assert {task["agent"] for task in data["tasks"]} == {
+            "research", "sales", "content", "support", "automation"
+        }
