@@ -1150,6 +1150,11 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  """Authenticated, allowlisted workspace commands. Never execute live exchange orders."""
  import re
  q=req.message.lower().strip()
+ # Creation intent takes precedence over progress keywords contained in a
+ # task's requested reporting (for example, "report each task's status").
+ if is_orchestration_request(req.message):
+  return _create_agent_orchestration_response(req.message)
+ # Read-only progress requests have no creation verb and are handled separately.
  if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent)\b",q):
   recent = list_agent_orchestrations(db, limit=10)
   lines = []
@@ -1157,8 +1162,6 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
    lines.append(f"{item['id']}: {item['status']}")
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
   return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
- if is_orchestration_request(req.message):
-  return _create_agent_orchestration_response(req.message)
  if re.search(r"\b(who|what)\b",q) and re.search(r"\b(agentforge|omonux)\b",q) and re.search(r"\b(created|creator|made|built|founder)\b",q):
   return {"kind":"result","message":"AgentForge was created by Emmanuel Omonu (Omonux).","data":{"creator":"Emmanuel Omonu","product":"AgentForge"}}
  if re.search(r"\b(stop|pause|halt)\b.*\b(trad|engine)",q):
