@@ -1,4 +1,4 @@
-import{lazy,Suspense,useEffect,useState}from"react";import QuickLauncher from "./QuickLauncher";import OperationsPulse from "./OperationsPulse";import{apiFetch,API}from"./api";import{Activity,ArrowUpRight,BarChart3,Bot,BriefcaseBusiness,CheckCircle2,ChevronDown,Clock3,Command,CreditCard,FileSearch,Film,LayoutDashboard,LifeBuoy,Menu,MessageCircle,Images,Plus,Search,Send,Settings2,ShieldCheck,KeyRound,Sparkles,Store,TrendingUp,Workflow,X,Youtube,Zap}from"lucide-react";
+import{lazy,Suspense,useEffect,useState}from"react";import QuickLauncher from "./QuickLauncher";import OperationsPulse from "./OperationsPulse";import{apiFetch,API}from"./api";import{Activity,BrainCircuit,ArrowUpRight,BarChart3,Bot,BriefcaseBusiness,CheckCircle2,ChevronDown,Clock3,Command,CreditCard,FileSearch,Film,LayoutDashboard,LifeBuoy,Menu,MessageCircle,Images,Plus,Search,Send,Settings2,ShieldCheck,KeyRound,Sparkles,Store,TrendingUp,Workflow,X,Youtube,Zap}from"lucide-react";
 const OmonuxVoiceAssistant = lazy(() => import("./OmonuxVoiceAssistant"));
 const CommerceAgent = lazy(() => import("./CommerceAgent"));
 const OmonuxLiveResearch = lazy(() => import("./OmonuxLiveResearch"));
