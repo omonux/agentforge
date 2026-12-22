@@ -46,7 +46,11 @@ SERVICES = [
         {"name":"elevenlabs_voice_id","label":"Voice ID","kind":"text","required":True,"help":"The voice you have permission to use."},
         {"name":"elevenlabs_model","label":"Voice model","kind":"text","required":False,"help":"Default: eleven_multilingual_v2"}]},
     {"id":"commerce_search","name":"Product Discovery Search","group":"Commerce Agent","description":"Searches the web for supplier and product leads. Results are research leads, not proof of stock, pricing or resale rights.","testable":True,"fields":[
-        {"name":"tavily_api_key","label":"Tavily Search API key","kind":"secret","required":True,"help":"Used by the Commerce Agent to search for current product and supplier pages."}]},
+        {"name":"tavily_api_key","label":"Tavily Search API key","kind":"secret","required":True,"help":"Used by the Commerce Agent and can also power general live web research."}]},
+    {"id":"web_research","name":"Live Web Research Sources","group":"Research & Intelligence","description":"Connect independent search providers for live research. AgentForge also has a no-key DuckDuckGo fallback and can read public result pages. Provider limits, robots rules and inaccessible pages still apply.","testable":True,"fields":[
+        {"name":"tavily_api_key","label":"Tavily Search API key","kind":"secret","required":False,"help":"Optional. Reuses the same encrypted Tavily key as Product Discovery Search."},
+        {"name":"brave_search_api_key","label":"Brave Search API key","kind":"secret","required":False,"help":"Optional independent search provider. Obtain a key from Brave Search API."},
+        {"name":"serper_api_key","label":"Serper API key","kind":"secret","required":False,"help":"Optional Google-results search provider. Obtain a key from Serper.dev."}]},
     {"id":"commerce_cj","name":"CJ Dropshipping Supplier","group":"Commerce Agent","description":"Searches CJ's supplier catalog and checks reported warehouse inventory. Freight, destination eligibility, resale terms and payment must still be verified.","testable":True,"fields":[
         {"name":"cj_api_key","label":"CJ API key","kind":"secret","required":True,"help":"Create an API key in your CJ account under Personal Center → API. AgentForge exchanges it for server-stored access tokens."}]},
     {"id":"commerce_shopify","name":"Shopify Store","group":"Commerce Agent","description":"Connect a Shopify app for a store you own. Product drafts are created only when you click the action in Commerce Agent.","testable":True,"fields":[
@@ -99,7 +103,8 @@ ENV_FALLBACKS = {
     "youtube_redirect_uri":"YOUTUBE_REDIRECT_URI","youtube_region":"YOUTUBE_REGION",
     "telegram_bot_token":"","telegram_chat_id":"",
     "elevenlabs_api_key":"","elevenlabs_voice_id":"","elevenlabs_model":"",
-    "tavily_api_key":"","shopify_client_id":"","shopify_redirect_uri":"",
+    "tavily_api_key":"TAVILY_API_KEY","brave_search_api_key":"BRAVE_SEARCH_API_KEY","serper_api_key":"SERPER_API_KEY",
+    "shopify_client_id":"","shopify_redirect_uri":"",
     "cj_api_key":"",
     "jumia_seller_api_key":"","jumia_seller_api_base":"","jumia_seller_id":"",
     "paystack_secret_key":"PAYSTACK_SECRET_KEY","paystack_public_key":"",
@@ -251,13 +256,27 @@ async def test_connection(service_id: str):
             if response.status_code>=400: raise HTTPException(502,"ElevenLabs did not accept the API key.")
             message="ElevenLabs account authentication succeeded."
         elif service_id=="commerce_search":
-            key=read_secret("tavily_api_key")
+            key=read_secret("tavily_api_key") or os.getenv("TAVILY_API_KEY","")
             if not key: raise HTTPException(409,"Add the Tavily Search API key first.")
             async with httpx.AsyncClient(timeout=20) as client:
                 response=await client.post("https://api.tavily.com/search",headers={"Authorization":"Bearer "+key},
                     json={"query":"wholesale suppliers Nigeria test","search_depth":"basic","max_results":1,"include_answer":False})
             if response.status_code>=400: raise HTTPException(502,"Tavily rejected the search key or request.")
             message="Tavily search request succeeded. This test uses one search request."
+        elif service_id=="web_research":
+            from .web_research import search_and_read_web
+            tavily=read_secret("tavily_api_key") or os.getenv("TAVILY_API_KEY","")
+            brave=read_secret("brave_search_api_key") or os.getenv("BRAVE_SEARCH_API_KEY","")
+            serper=read_secret("serper_api_key") or os.getenv("SERPER_API_KEY","")
+            if not any((tavily,brave,serper)):
+                raise HTTPException(409,"Connect at least one search provider. DuckDuckGo fallback is available without a key, but this test checks saved provider credentials.")
+            result=await search_and_read_web(
+                "AgentForge live web research provider connection test",
+                tavily_api_key=tavily,brave_search_api_key=brave,serper_api_key=serper,max_sources=2,
+            )
+            providers=result.get("providers_used") or ["DuckDuckGo fallback"]
+            message=f"Live web search passed using {', '.join(providers)}; read {result.get('pages_read',0)} public page(s)."
+
         elif service_id=="commerce_cj":
             if not read_secret("cj_api_key"): raise HTTPException(409,"Add the CJ API key first.")
             from .commerce_agent import test_cj_connection
