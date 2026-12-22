@@ -670,9 +670,9 @@ def test_research_http_502_preserves_only_safe_diagnostics(monkeypatch, tmp_path
             {"status": "dns_error", "failure_reason": "dns_error", "http_status": None, "attempts": 0, "url": "http://192.168.1.10/internal"},
             {"status": "timeout", "failure_reason": "timeout", "http_status": 504, "attempts": 2, "headers": {"Authorization": "Bearer DO-NOT-LEAK"}},
         ],
-        "providers": {
-            "DuckDuckGo": {"status": "error", "failure_reason": "timeout", "error": "https://user:password@example.org/?api_key=SECRET-KEY"},
-        },
+        "providers": [
+            {"provider": "DuckDuckGo", "status": "failed", "error": "timed out while requesting https://user:password@example.org/?api_key=SECRET-KEY"},
+        ],
         "provider_errors": ["Authorization: Bearer DO-NOT-LEAK"],
         "request_headers": {"X-API-Key": "DO-NOT-LEAK"},
     }
