@@ -47,19 +47,36 @@ def test_duckduckgo_parser_extracts_title_redirect_url_and_snippet():
     assert parser.results[0]["snippet"] == "A useful source description."
 
 
+def test_research_relevance_filter_rejects_search_portals_and_unrelated_results():
+    assert not web_research._matches_research_query({
+        "title": "Google", "url": "https://www.google.com/xhtml/search", "snippet": "Search"
+    }, "latest NVIDIA AI news")
+    assert not web_research._matches_research_query({
+        "title": "Yahoo Search", "url": "https://search.yahoo.com/", "snippet": "Trending searches"
+    }, "latest NVIDIA AI news")
+    assert not web_research._matches_research_query({
+        "title": "Google AI Search updates", "url": "https://blog.google/products/search/",
+        "snippet": "Gemini search features"
+    }, "latest NVIDIA AI news")
+    assert web_research._matches_research_query({
+        "title": "NVIDIA announces new AI platform", "url": "https://nvidianews.nvidia.com/news/ai-platform",
+        "snippet": "NVIDIA AI infrastructure announcement"
+    }, "latest NVIDIA AI news")
+
+
 def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatch):
     async def tavily(query, key, limit):
         return [{
-            "title": "Example A", "url": "https://example.com/a",
+            "title": "Current AI market report A", "url": "https://example.com/a",
             "snippet": "Tavily source A", "provider": "Tavily", "published": "2026-12-20"
         }]
 
     async def brave(query, key, limit):
         return [{
-            "title": "Example A duplicate", "url": "https://example.com/a/",
+            "title": "Current AI market report A duplicate", "url": "https://example.com/a/",
             "snippet": "Duplicate source", "provider": "Brave Search", "published": ""
         }, {
-            "title": "Example B", "url": "https://example.org/b",
+            "title": "Current AI market report B", "url": "https://example.org/b",
             "snippet": "Brave source B", "provider": "Brave Search", "published": ""
         }]
 
@@ -68,7 +85,7 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
 
     async def duckduckgo(query, limit):
         return [{
-            "title": "Example C", "url": "https://example.net/c",
+            "title": "Current AI market report C", "url": "https://example.net/c",
             "snippet": "Fallback source C", "provider": "DuckDuckGo", "published": ""
         }]
 

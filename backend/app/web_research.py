@@ -169,6 +169,45 @@ async def _request(
     raise RuntimeError("network request failed after one retry") from last_error
 
 
+_SEARCH_PORTAL_HOSTS = {
+    "google.com", "www.google.com", "google.co.uk", "google.ca", "google.com.ng",
+    "bing.com", "www.bing.com", "search.yahoo.com", "yahoo.com",
+    "duckduckgo.com", "html.duckduckgo.com", "search.brave.com",
+}
+
+
+def _is_search_portal_url(value: str) -> bool:
+    """Search-engine homepages are not research evidence."""
+    parsed = urlparse(value)
+    host = (parsed.hostname or "").lower()
+    return host in _SEARCH_PORTAL_HOSTS and parsed.path.rstrip("/") in ("", "/") or (
+        host in _SEARCH_PORTAL_HOSTS and parsed.path.lower().startswith(("/xhtml", "/web"))
+    )
+
+
+def _matches_research_query(source: dict[str, str], query: str) -> bool:
+    """Reject unrelated portal pages and results with no meaningful query overlap."""
+    if _is_search_portal_url(source.get("url", "")):
+        return False
+    ignored = {
+        "about", "after", "also", "from", "have", "into", "latest", "news",
+        "today", "what", "when", "where", "which", "with", "this", "that",
+        "current", "currently", "recent", "research", "search", "find", "the",
+        "and", "for", "for", "how", "are", "was", "were", "will", "your",
+    }
+    terms = {
+        token.lower() for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9.+-]{2,}", query)
+        if token.lower() not in ignored
+    }
+    if not terms:
+        return True
+    haystack = " ".join((
+        source.get("title", ""), source.get("snippet", ""), source.get("url", "")
+    )).lower()
+    # At least one substantive query term must appear in the result metadata.
+    return any(term in haystack for term in terms)
+
+
 def _clean_result(provider: str, item: dict[str, Any]) -> dict[str, str] | None:
     title = str(item.get("title") or "").strip()
     url = _valid_http_url(str(item.get("url") or item.get("link") or ""))
@@ -533,6 +572,8 @@ async def search_and_read_web(
     seen: set[str] = set()
     unique: list[dict[str, str]] = []
     for source in combined:
+        if not _matches_research_query(source, query):
+            continue
         url = source["url"]
         canonical = url.lower().rstrip("/")
         if canonical in seen:
