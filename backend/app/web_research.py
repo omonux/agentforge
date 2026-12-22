@@ -455,6 +455,22 @@ class _PageTextParser(HTMLParser):
             self.parts.append(value)
 
 
+def _matches_page_content(source: dict[str, str], query: str) -> bool:
+    """Accept a page only when its extracted main content is readable and topical.
+
+    Search snippets and URLs are discovery hints, not evidence. Re-check the
+    actual extracted page body so generic portals, login pages and unrelated
+    pages cannot enter the synthesis prompt.
+    """
+    page_text = " ".join((source.get("page_text") or "").split())
+    if len(page_text) < 180:
+        return False
+    return _matches_research_query(
+        {"title": "", "snippet": page_text, "url": ""},
+        query,
+    )
+
+
 async def _fetch_page(source: dict[str, str]) -> dict[str, str]:
     current = source["url"]
     for redirect in range(4):
@@ -619,6 +635,7 @@ async def search_and_read_web(
     )
     enriched: list[dict[str, str]] = []
     page_failures = 0
+    irrelevant_pages = 0
     for index, source in enumerate(unique):
         if index < len(pages) and isinstance(pages[index], dict):
             page = pages[index]
@@ -626,7 +643,26 @@ async def search_and_read_web(
             page = {**source, "fetch_status": "not_fetched"}
         if page.get("fetch_status") != "read":
             page_failures += 1
+            continue
+        if not _matches_page_content(page, query):
+            irrelevant_pages += 1
+            page_failures += 1
+            continue
         enriched.append(page)
+
+    if not enriched:
+        detail = (
+            f" Opened pages were irrelevant or contained too little readable text ({irrelevant_pages} rejected)."
+            if irrelevant_pages else
+            f" Search results could not be read ({page_failures} page fetch failures)."
+        )
+        provider_note = "; ".join(errors[:3])
+        if provider_note:
+            detail += " Provider issues: " + provider_note + "."
+        raise WebResearchUnavailable(
+            "AgentForge found search results, but could not verify any relevant page content for this research question."
+            + detail
+        )
 
     public_sources = [
         {
@@ -648,6 +684,7 @@ async def search_and_read_web(
         "provider_errors": errors[:5],
         "pages_read": sum(1 for item in public_sources if item["fetch_status"] == "read"),
         "page_fetch_failures": page_failures,
+        "irrelevant_pages_rejected": irrelevant_pages,
     }
 
 
