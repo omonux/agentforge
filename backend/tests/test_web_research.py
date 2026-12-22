@@ -121,7 +121,11 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
         }]
 
     async def fetch(source):
-        return {**source, "fetch_status": "read", "page_text": "Verified page text."}
+        return {
+            **source, "fetch_status": "read",
+            "page_text": ("The current AI market report reviews artificial intelligence market demand, "
+                          "business adoption, pricing and competition across multiple sectors. " * 3)
+        }
 
     async def public_url(_url):
         return True
@@ -149,6 +153,86 @@ def test_multi_provider_search_deduplicates_and_keeps_partial_results(monkeypatc
     assert any("Serper" in error for error in result["provider_errors"])
     assert result["pages_read"] == 3
     assert all(item["fetch_status"] == "read" for item in result["sources"])
+
+
+def test_actual_page_content_filter_rejects_irrelevant_pages_even_when_search_metadata_matches():
+    query = "latest NVIDIA AI news"
+    source = {
+        "title": "NVIDIA AI news roundup",
+        "url": "https://example.com/article",
+        "page_text": ("Welcome to Microsoft account services. Sign in to manage your profile, "
+                      "security settings, subscriptions and support options. " * 4),
+    }
+    assert not web_research._matches_page_content(source, query)
+
+
+def test_actual_page_content_filter_accepts_readable_topical_article():
+    source = {
+        "title": "NVIDIA AI announcement",
+        "url": "https://example.com/nvidia-ai",
+        "page_text": ("NVIDIA announced new artificial intelligence infrastructure and AI software. "
+                      "The company described its latest AI platform, developer tools and data-centre "
+                      "systems for training and deploying AI models. " * 3),
+    }
+    assert web_research._matches_page_content(source, "latest NVIDIA AI news")
+
+
+def test_search_and_read_rejects_youtube_and_search_portal_pages(monkeypatch):
+    async def search(query, limit):
+        return [
+            {"title": "NVIDIA AI news", "url": "https://www.youtube.com/",
+             "snippet": "NVIDIA AI latest news", "provider": "Bing RSS", "published": ""},
+            {"title": "NVIDIA AI report", "url": "https://example.com/report",
+             "snippet": "NVIDIA AI latest report", "provider": "Bing RSS", "published": ""},
+        ]
+
+    async def fetch(source):
+        if "youtube.com" in source["url"]:
+            return {**source, "fetch_status": "read",
+                    "page_text": ("YouTube home page. Watch videos, music and live streams. "
+                                  "Explore trending entertainment and creator content. " * 4)}
+        return {**source, "fetch_status": "read",
+                "page_text": ("NVIDIA published a new AI research report describing artificial "
+                              "intelligence systems, model training and data-centre infrastructure. " * 3)}
+
+    async def public_url(_url):
+        return True
+
+    monkeypatch.setattr(web_research, "_search_duckduckgo", search)
+    monkeypatch.setattr(web_research, "_search_bing_rss", search)
+    monkeypatch.setattr(web_research, "_search_google_news_rss", search)
+    monkeypatch.setattr(web_research, "_is_public_url", public_url)
+    monkeypatch.setattr(web_research, "_fetch_page", fetch)
+    result = asyncio.run(web_research.search_and_read_web("latest NVIDIA AI news"))
+    assert len(result["sources"]) == 1
+    assert result["sources"][0]["url"] == "https://example.com/report"
+    assert result["irrelevant_pages_rejected"] == 1
+
+
+def test_search_and_read_fails_when_only_irrelevant_pages_open(monkeypatch):
+    async def search(query, limit):
+        return [{
+            "title": "NVIDIA AI news",
+            "url": "https://www.youtube.com/",
+            "snippet": "NVIDIA AI latest news",
+            "provider": "Bing RSS",
+            "published": "",
+        }]
+
+    async def fetch(source):
+        return {**source, "fetch_status": "read",
+                "page_text": ("YouTube home page with videos, music and entertainment. " * 5)}
+
+    async def public_url(_url):
+        return True
+
+    monkeypatch.setattr(web_research, "_search_duckduckgo", search)
+    monkeypatch.setattr(web_research, "_search_bing_rss", search)
+    monkeypatch.setattr(web_research, "_search_google_news_rss", search)
+    monkeypatch.setattr(web_research, "_is_public_url", public_url)
+    monkeypatch.setattr(web_research, "_fetch_page", fetch)
+    with pytest.raises(web_research.WebResearchUnavailable, match="could not verify any relevant page content"):
+        asyncio.run(web_research.search_and_read_web("latest NVIDIA AI news"))
 
 
 def test_web_research_fails_explicitly_when_every_provider_is_unavailable(monkeypatch):
@@ -194,7 +278,11 @@ def test_no_key_search_fallbacks_survive_duckduckgo_timeout(monkeypatch):
         }]
 
     async def fetch(source):
-        return {**source, "fetch_status": "read", "page_text": "Current page content"}
+        return {
+            **source, "fetch_status": "read",
+            "page_text": ("Current AI news coverage explains artificial intelligence research, "
+                          "new model releases and the latest industry developments. " * 3)
+        }
 
     async def public_url(_url):
         return True
