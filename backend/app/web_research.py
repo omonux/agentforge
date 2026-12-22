@@ -539,6 +539,8 @@ async def _fetch_page(source: dict[str, str]) -> dict[str, Any]:
 
     for attempt in range(3):
         attempts = attempt + 1
+        last_reason = ""
+        last_error = ""
         try:
             for redirect in range(6):
                 allowed, check_reason, check_detail = await _check_public_url(current)
