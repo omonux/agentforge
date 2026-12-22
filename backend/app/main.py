@@ -976,6 +976,7 @@ async def _plan_workspace_action(user_message: str) -> dict:
   "answer": "Answer conversationally; no write occurs.",
   "workspace_status": "Read workspace task and department counts.",
   "list_tasks": "Read recent saved tasks.",
+  "list_orchestrations": "Read recent multi-agent plans, specialist task IDs, dependencies and verified statuses.",
   "list_leads": "Read CRM leads.",
   "list_content": "Read saved content drafts.",
   "list_support_tickets": "Read saved support tickets.",
@@ -999,6 +1000,7 @@ async def _plan_workspace_action(user_message: str) -> dict:
   "Allowed tools and argument keys: " + json.dumps(allowed, ensure_ascii=False) + ". "
   "For create_task args use agent (support/sales/content/automation/research), title, prompt. "
   "For create_orchestration args use objective (the complete original request). "
+  "For list_orchestrations args use an empty object. "
   "For create_content_draft use title, channel (youtube/tiktok/instagram/linkedin/other), format, script, caption. "
   "For create_lead use name, email, company, stage (new/qualified/proposal/won/lost), notes. "
   "For create_support_ticket use customer, email, subject, message, priority (low/normal/high/urgent). "
@@ -1060,6 +1062,13 @@ async def run_workspace_agent(user_message: str) -> dict:
    f"Workspace is ready. It has {counts.get('tasks',0)} saved tasks, {counts.get('leads',0)} leads, "
    f"{counts.get('support_tickets',0)} support tickets, and {counts.get('content_items',0)} content drafts."
   ),"data":{"counts":counts,"departments":summary.get("departments",[])}}
+ if tool == "list_orchestrations":
+  recent = list_agent_orchestrations(db, limit=10)
+  detail = "; ".join(
+   f"{item[\"id\"]} — {item[\"status\"]} ({item[\"task_count\"]} specialist tasks)"
+   for item in recent
+  )
+  return {"kind":"result","message":message or (f"Recent orchestrations: {detail}" if recent else "There are no saved multi-agent orchestrations yet."),"data":{"orchestrations":recent}}
  if tool == "list_tasks":
   recent = tasks()[:10]
   detail = "; ".join(f"{item.get('title','Task')} — {item.get('status','unknown')}" for item in recent)
@@ -1141,6 +1150,13 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  """Authenticated, allowlisted workspace commands. Never execute live exchange orders."""
  import re
  q=req.message.lower().strip()
+ if re.search(r"\b(orchestration|multi[- ]agent|specialist tasks)\b",q) and re.search(r"\b(show|check|get|list|status|progress|recent)\b",q):
+  recent = list_agent_orchestrations(db, limit=10)
+  lines = []
+  for item in recent:
+   lines.append(f"{item[\"id\"]}: {item[\"status\"]}")
+   lines.extend(f"  {task[\"agent\"]}: {task[\"status\"]} · {task[\"id\"]}" for task in item["tasks"])
+  return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
  if is_orchestration_request(req.message):
   return _create_agent_orchestration_response(req.message)
  if re.search(r"\b(who|what)\b",q) and re.search(r"\b(agentforge|omonux)\b",q) and re.search(r"\b(created|creator|made|built|founder)\b",q):
