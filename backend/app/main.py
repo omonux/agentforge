@@ -1304,7 +1304,7 @@ async def run_workspace_agent(user_message: str) -> dict:
  testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
  if testnet_match:
   from .omonux_spot_testnet import operator_diagnostic, status as spot_testnet_status
-  exchange = "bybit" if re.search(r"\\bbybit\\b", user_message, re.I) else "binance"
+  exchange = "bybit" if re.search(r"\bbybit\b", user_message, re.I) else "binance"
   try:
    diagnostic = await operator_diagnostic(exchange=exchange, symbol="BTCUSDT")
    message = (
