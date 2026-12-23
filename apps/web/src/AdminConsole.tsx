@@ -50,11 +50,11 @@ export default function AdminConsole() {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div className="featureicon"><ShieldCheck /></div>
-          <div><small>OWNER-DELEGATED ADMINISTRATION</small><h2 style={{ margin: "5px 0" }}>Admin Console</h2><p style={{ margin: 0 }}>Authenticated owner view of workspace operations.</p></div>
+          <div><small>OWNER-DELEGATED ADMINISTRATION</small><h2 style={{ margin: "5px 0" }}>Admin Console</h2><p style={{ margin: 0 }}>Owner-authorized workspace administration backed by the configured database.</p></div>
         </div>
         <button className="secondary" type="button" onClick={() => void refresh()} disabled={busy}><RefreshCw size={15}/>{busy ? "Refreshing…" : "Refresh data"}</button>
       </div>
-      <div className="operator-safety" style={{ marginTop: 18 }}><AlertTriangle size={16}/> This first release is read-only. It does not change settings, deploy code, send messages, expose credentials or place trades.</div>
+      <div className="operator-safety" style={{ marginTop: 18 }}><AlertTriangle size={16}/> Operator can inspect workspace data and make audited updates to supported CRM, support, content and workflow records. Deletion, secret readback, external sends, deployments and live financial execution remain disabled.</div>
       {error && <p role="alert" style={{ color: "var(--danger,#ef6b73)" }}>{error}</p>}
       {snapshot && <small style={{ display: "block", marginTop: 12, color: "var(--muted,#9eacc0)" }}>Authority: {snapshot.authority} · Mode: {snapshot.mode} · Updated: {new Date(snapshot.generated_at).toLocaleString()}</small>}
     </section>
