@@ -13,6 +13,7 @@ import json
 import os
 import time
 import uuid
+import threading
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from urllib.parse import urlencode
@@ -22,6 +23,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .main import db, stamp
+from .database import is_postgres
 from .omonux_integrations import read_secret
 
 router = APIRouter(prefix="/api/v1/trading/spot-testnet", tags=["OMONUX Spot Testnet"])
@@ -32,11 +34,19 @@ MAX_ORDER = Decimal("25")
 MAX_DAILY = Decimal("100")
 PRICE_GUARD = Decimal("0.005")
 TTL = 60
+# PostgreSQL creates a composite row type alongside each table. Concurrent
+# CREATE TABLE IF NOT EXISTS statements can still race on that type, so all
+# Spot Testnet DDL is serialized with a transaction-scoped advisory lock.
+_TABLE_DDL_LOCK = threading.Lock()
+_SPOT_TESTNET_DDL_LOCK_ID = 731904221
 
 
 def ensure_tables():
-    with db() as conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_orders (
+    with _TABLE_DDL_LOCK:
+        with db() as conn:
+            if is_postgres():
+                conn.execute("SELECT pg_advisory_xact_lock(?)", (_SPOT_TESTNET_DDL_LOCK_ID,))
+            conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_orders (
             id TEXT PRIMARY KEY, exchange_name TEXT NOT NULL, symbol TEXT NOT NULL,
             side TEXT NOT NULL, quantity TEXT NOT NULL, reference_price TEXT NOT NULL,
             limit_price TEXT NOT NULL, notional_usdt TEXT NOT NULL,

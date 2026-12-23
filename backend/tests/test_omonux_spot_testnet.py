@@ -113,3 +113,37 @@ def test_wrong_confirmation_does_not_submit(monkeypatch, tmp_path):
         assert exc.status_code == 400
     else:
         raise AssertionError("Incorrect confirmation should be rejected.")
+
+
+def test_ensure_tables_is_idempotent(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path, "binance")
+    spot.ensure_tables()
+    spot.ensure_tables()
+    with spot.db() as conn:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='spot_testnet_orders'"
+        ).fetchone()
+    assert row is not None
+
+
+def test_postgres_table_setup_uses_transaction_advisory_lock(monkeypatch):
+    from contextlib import contextmanager
+
+    statements = []
+
+    class FakeConnection:
+        def execute(self, sql, params=()):
+            statements.append((sql, params))
+
+    @contextmanager
+    def fake_db():
+        yield FakeConnection()
+
+    monkeypatch.setattr(spot, "db", fake_db)
+    monkeypatch.setattr(spot, "is_postgres", lambda: True)
+    spot.ensure_tables()
+
+    assert statements[0] == (
+        "SELECT pg_advisory_xact_lock(?)", (spot._SPOT_TESTNET_DDL_LOCK_ID,)
+    )
+    assert "CREATE TABLE IF NOT EXISTS spot_testnet_orders" in statements[1][0]
