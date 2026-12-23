@@ -2031,6 +2031,9 @@ app.include_router(omonux_integrations_router)
 # Read-only exchange account checks are restricted to exchange testnets.
 from .omonux_exchange_testnet import router as omonux_exchange_router
 app.include_router(omonux_exchange_router)
+# Guarded Binance and Bybit Spot testnet order previews and explicit confirmations.
+from .omonux_spot_testnet import router as omonux_spot_testnet_router
+app.include_router(omonux_spot_testnet_router)
 # Bybit TESTNET order path is isolated from the LIVE routes and uses only
 # encrypted bybit_api_key/bybit_api_secret credentials.
 from .omonux_bybit_testnet_execution import router as bybit_testnet_execution_router
