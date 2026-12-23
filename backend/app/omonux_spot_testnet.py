@@ -81,6 +81,10 @@ def _binance_sign(secret: str, params: dict) -> dict:
 
 
 async def _binance(method: str, path: str, key: str, secret: str, params=None, private=True):
+    # Binance Spot Test Network supports /api endpoints only. Keep /sapi
+    # (including withdrawal/transfer APIs) impossible from this integration.
+    if not path.startswith("/api/") or path.startswith("/sapi/"):
+        raise HTTPException(403, "Only Binance Spot Test Network /api endpoints are permitted.")
     values = dict(params or {})
     if private:
         values.update({"recvWindow": RECV_WINDOW, "timestamp": str(int(time.time() * 1000))})
@@ -136,8 +140,13 @@ async def _bybit(method: str, path: str, key: str, secret: str, params=None, bod
 async def _account(exchange: str, key: str, secret: str):
     if exchange == "binance":
         account = await _binance("GET", "/api/v3/account", key, secret)
-        if account.get("canTrade") is not True or account.get("canWithdraw") is not False:
-            raise HTTPException(403, "Binance testnet key must allow Spot trading and explicitly disable withdrawals.")
+        # Spot Test Network API keys do not expose a withdrawal permission
+        # toggle. Binance documents that testnet assets cannot be transferred
+        # in or out and that only /api (not /sapi) endpoints are supported.
+        # Therefore enforce Spot trading permission here and enforce the
+        # withdrawal boundary by pinning every request to /api endpoints.
+        if account.get("canTrade") is not True:
+            raise HTTPException(403, "Binance Spot Testnet account does not permit Spot trading.")
         return account
     info = await _bybit("GET", "/v5/user/query-api", key, secret)
     permissions = info.get("permissions") or {}
@@ -245,7 +254,12 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
             if item.get("asset") in ("USDT", "BTC"):
                 balances[item["asset"]] = {"free": item.get("free", "0"), "locked": item.get("locked", "0")}
     spot_permission = True if exchange == "binance" else "SpotTrade" in bybit_permissions.get("Spot", [])
-    withdrawals_disabled = account.get("canWithdraw") is False if exchange == "binance" else "Withdraw" not in bybit_permissions.get("Wallet", [])
+    withdrawals_disabled = True if exchange == "binance" else "Withdraw" not in bybit_permissions.get("Wallet", [])
+    withdrawal_safety = (
+        "NOT_APPLICABLE_TESTNET_NO_TRANSFER_OR_WITHDRAWAL_ENDPOINTS"
+        if exchange == "binance"
+        else "WITHDRAW_PERMISSION_ABSENT"
+    )
     if not spot_permission or not withdrawals_disabled:
         raise HTTPException(403, "Testnet API key does not meet Spot-only and withdrawals-disabled requirements.")
     return {
@@ -254,13 +268,19 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         "authenticated": True,
         "spot_trading_permitted": spot_permission,
         "withdrawals_disabled": withdrawals_disabled,
+        "withdrawal_safety": withdrawal_safety,
         "symbol": symbol,
         "market_data": {"bid": str(rules["bid"]), "ask": str(rules["ask"]), "mid": str(rules["price"])},
         "balances": balances,
         "emergency_stop": {"active": stopped, "reason": safety["reason"] if safety else "Safety state unavailable"},
         "order_submission_allowed": not stopped,
         "order_submitted": False,
-        "note": "Read-only Testnet diagnostic. No order was created or submitted.",
+        "note": (
+            "Binance Spot Test Network cannot transfer assets in or out; this integration is restricted to /api endpoints and never calls /sapi. "
+            "Read-only Testnet diagnostic. No order was created or submitted."
+            if exchange == "binance"
+            else "Read-only Testnet diagnostic. No order was created or submitted."
+        ),
     }
 
 
