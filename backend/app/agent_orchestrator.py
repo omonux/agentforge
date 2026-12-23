@@ -253,7 +253,7 @@ def _safe_exception_detail(exc: Exception) -> str | None:
         return None
     detail = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", detail)
     detail = re.sub(
-        r"(?i)(api[_ -]?key|secret|token)(\s*[:=]\s*)[^\s,;]+",
+        r"(?i)(api[_ -]?key|secret|token|key)(\s*[:=]\s*)[^\s,;]+",
         r"\1\2[redacted]",
         detail,
     )
@@ -329,7 +329,10 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
                 continue
             detail = safe_detail
             if detail:
-                error = f"Specialist provider error (HTTP {status_code or 'unknown'}): {detail}"
+                error = (
+                    f"Specialist execution failed after {attempt} attempt(s). "
+                    f"Specialist provider error (HTTP {status_code or 'unknown'}): {detail}"
+                )
             else:
                 status_label = f" HTTP {status_code}" if status_code is not None else ""
                 error = (
