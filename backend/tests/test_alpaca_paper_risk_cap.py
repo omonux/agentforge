@@ -32,3 +32,31 @@ def test_manual_paper_order_risk_limit_rejects_more_than_five_dollars():
 
     assert error.value.status_code == 422
     assert "$5" in error.value.detail
+
+
+
+def test_manual_alpaca_paper_bracket_is_blocked_by_shared_emergency_stop(monkeypatch):
+    from app import main
+    from app import omonux_live_account
+
+    monkeypatch.setattr(main, "trading_safety_status", lambda: {"emergency_stopped": True})
+    monkeypatch.setattr(
+        omonux_live_account,
+        "read_secret",
+        lambda _name: pytest.fail("credentials must not be read while the emergency stop is active"),
+    )
+    order = omonux_live_account.AlpacaPaperBracket(
+        symbol="SPY",
+        quantity=1,
+        entry_limit=Decimal("100.00"),
+        stop_loss=Decimal("99.95"),
+        take_profit=Decimal("101.00"),
+        client_order_id="af-paper-" + "a" * 32,
+    )
+
+    with pytest.raises(HTTPException) as error:
+        import asyncio
+        asyncio.run(omonux_live_account.alpaca_paper_bracket(order))
+
+    assert error.value.status_code == 423
+    assert "emergency stop" in error.value.detail.lower()
