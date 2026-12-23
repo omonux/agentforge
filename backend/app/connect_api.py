@@ -18,9 +18,6 @@ from .main import db
 router = APIRouter(prefix="/api/v1/connect-api", tags=["Connect API"])
 
 SERVICES = [
-    {"id":"github","name":"GitHub Repository Access","group":"Engineering & Development","description":"Read-only source access for engineering specialists. The token is encrypted and only Contents: read permission is needed; AgentForge cannot push or merge code.","testable":True,"fields":[
-        {"name":"github_token","label":"GitHub fine-grained access token","kind":"secret","required":True,"help":"Create a fine-grained token restricted to omonux/agentforge with Contents: read-only and Metadata: read-only. Do not grant write access."},
-        {"name":"github_repository","label":"Repository (owner/name)","kind":"text","required":False,"help":"Defaults to omonux/agentforge. Change only if you intentionally want another repository."}]},
     {"id":"ai","name":"AI Agent Provider","group":"Core AI","description":"Powers the five specialist agents, research, writing and task execution.","testable":True,"fields":[
         {"name":"ai_api_key","label":"AI API key","kind":"secret","required":True,"help":"OpenAI or an OpenAI-compatible provider key."},
         {"name":"ai_base_url","label":"API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
@@ -28,6 +25,9 @@ SERVICES = [
         {"name":"ai_backup_api_key","label":"Backup AI API key","kind":"secret","required":False,"help":"Your own key from a different AI provider/account. Stored encrypted; add it only if you want failover."},
         {"name":"ai_backup_base_url","label":"Backup API base URL","kind":"text","required":False,"help":"OpenAI-compatible chat endpoint base, for example https://provider.example/v1."},
         {"name":"ai_backup_model","label":"Backup chat model","kind":"text","required":False,"help":"Exact model name available to a different provider host."}]},
+    {"id":"github","name":"GitHub Repository Access","group":"Engineering & Development","description":"Read-only source access for engineering specialists. The token is encrypted and only Contents: read permission is needed; AgentForge cannot push or merge code.","testable":True,"fields":[
+        {"name":"github_token","label":"GitHub fine-grained access token","kind":"secret","required":True,"help":"Create a fine-grained token restricted to omonux/agentforge with Contents: read-only and Metadata: read-only. Do not grant write access."},
+        {"name":"github_repository","label":"Repository (owner/name)","kind":"text","required":False,"help":"Defaults to omonux/agentforge. Change only if you intentionally want another repository."}]},
     {"id":"images","name":"Image AI Studio","group":"Media generation","description":"Creates and stores original images through the OpenAI Images API.","testable":True,"fields":[
         {"name":"image_api_key","label":"Image API key","kind":"secret","required":True,"help":"Can be the same provider key as your AI Agent key; save it here too."},
         {"name":"image_base_url","label":"Image API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
