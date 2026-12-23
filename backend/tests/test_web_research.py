@@ -64,6 +64,34 @@ def test_research_relevance_filter_rejects_search_portals_and_unrelated_results(
     }, "latest NVIDIA AI news")
 
 
+def test_ambiguous_single_word_query_does_not_accept_keyword_collision():
+    task_tv_source = {
+        "title": "Task (TV series)",
+        "url": "https://en.wikipedia.org/wiki/Task_(TV_series)",
+        "snippet": "Task is an American crime drama television series.",
+    }
+    # "Task" alone is ambiguous; an unrelated title match is not enough.
+    assert not web_research._matches_research_query(task_tv_source, "Task")
+    assert not web_research._matches_page_content({
+        **task_tv_source,
+        "page_text": (
+            "Task is an American crime drama television series created for television. "
+            "The article describes its cast, production, episodes and broadcast history. "
+        ) * 3,
+    }, "Task")
+
+    # A disambiguated query must still be able to retrieve the same subject.
+    assert web_research._matches_research_query(task_tv_source, "Task TV series")
+
+
+def test_specific_single_entity_query_is_not_blocked():
+    assert web_research._matches_research_query({
+        "title": "OpenSSH security audit findings",
+        "url": "https://www.openssh.com/security.html",
+        "snippet": "OpenSSH security advisories and vulnerability information.",
+    }, "OpenSSH")
+
+
 def test_research_relevance_understands_common_ai_term_aliases():
     query = "latest NVIDIA AI news"
     assert web_research._matches_research_query({

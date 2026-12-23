@@ -247,6 +247,22 @@ def _matches_research_query(source: dict[str, str], query: str) -> bool:
     }
     if not terms:
         return True
+
+    # A lone generic noun is not a sufficiently precise research objective.
+    # Without this guard, a query such as "Task" can accept the unrelated
+    # Wikipedia article "Task (TV series)" simply because the title repeats
+    # the only word in the request. Require a disambiguating concept instead.
+    ambiguous_single_terms = {
+        "task", "tasks", "agent", "agents", "system", "systems", "service",
+        "services", "platform", "platforms", "model", "models", "app",
+        "application", "applications", "tool", "tools", "company", "project",
+        "projects", "product", "products", "website", "websites", "report",
+        "reports", "research", "market", "markets", "business", "businesses",
+        "software", "technology", "tech",
+    }
+    if len(terms) == 1 and next(iter(terms)) in ambiguous_single_terms:
+        return False
+
     haystack = " ".join((
         source.get("title", ""), source.get("snippet", ""), source.get("url", "")
     )).lower()
