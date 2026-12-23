@@ -72,6 +72,7 @@ Set secrets only in the hosting provider's encrypted environment-variable settin
 - `COOKIE_SECURE=true` on HTTPS production.
 - `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`: provider configuration.
 - `SECRET_ENCRYPTION_KEY`: Fernet key required to encrypt stored exchange and Telegram credentials. Back it up securely; losing it makes saved credentials unreadable.
+- GitHub Repository Access in Connect API: optional fine-grained token restricted to `omonux/agentforge` with Contents: read-only and Metadata: read-only. The Operator can then retrieve bounded source excerpts for engineering tasks; it cannot push or merge code. Store the token in the encrypted Connect API vault, not in Git.
 - Telegram bot token and chat ID: enter through the authenticated integration screen, not source code.
 
 Keep `LIVE_TRADING_ENABLED=false` and `BYBIT_LIVE_TRADING_ENABLED=false` for launch. Keep exchange API withdrawal permissions disabled. Do not store live credentials until you have completed a separate security review.
