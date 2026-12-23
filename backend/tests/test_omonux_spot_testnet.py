@@ -43,6 +43,66 @@ def _configure(monkeypatch, tmp_path, exchange):
     monkeypatch.setattr(spot, "_bybit_spot_available", available)
 
 
+def test_binance_testnet_does_not_require_nonexistent_withdraw_toggle(monkeypatch):
+    async def account(*args, **kwargs):
+        return {"canTrade": True, "canWithdraw": True, "balances": []}
+
+    monkeypatch.setattr(spot, "_binance", account)
+    result = asyncio.run(spot._account("binance", "test-key", "test-secret"))
+    assert result["canTrade"] is True
+    # Binance Spot Test Network has no transfer/withdrawal capability; the
+    # canWithdraw account field must not be treated as an API-key permission.
+    assert result["canWithdraw"] is True
+
+
+def test_binance_testnet_blocks_sapi_paths(monkeypatch):
+    from fastapi import HTTPException
+
+    async def should_not_run(*args, **kwargs):
+        raise AssertionError("No request should be sent for a /sapi path.")
+
+    # The guard runs before any network client is created.
+    try:
+        asyncio.run(spot._binance("POST", "/sapi/v1/capital/withdraw/apply",
+                                  "test-key", "test-secret"))
+    except HTTPException as exc:
+        assert exc.status_code == 403
+        assert "/api" in exc.detail
+    else:
+        raise AssertionError("Binance /sapi endpoints must be blocked.")
+
+
+def test_binance_diagnostic_reports_testnet_withdrawals_as_unavailable(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path, "binance")
+    with spot.db() as conn:
+        conn.execute(
+            "CREATE TABLE trading_safety_state (id INTEGER PRIMARY KEY, emergency_stopped INTEGER, reason TEXT, updated TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO trading_safety_state (id, emergency_stopped, reason, updated) VALUES (1, 1, 'test stop', 'now')"
+        )
+
+    async def account(_exchange, _key, _secret):
+        return {
+            "canTrade": True,
+            "canWithdraw": True,
+            "balances": [
+                {"asset": "USDT", "free": "100", "locked": "0"},
+                {"asset": "BTC", "free": "0.01", "locked": "0"},
+            ],
+        }
+
+    monkeypatch.setattr(spot, "_account", account)
+    result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
+    assert result["authenticated"] is True
+    assert result["spot_trading_permitted"] is True
+    assert result["withdrawals_disabled"] is True
+    assert result["withdrawal_safety"] == "NOT_APPLICABLE_TESTNET_NO_TRANSFER_OR_WITHDRAWAL_ENDPOINTS"
+    assert "/sapi" in result["note"]
+    assert result["emergency_stop"]["active"] is True
+    assert result["order_submitted"] is False
+
+
 def test_signatures_are_deterministic():
     params = spot._binance_sign("secret", {"symbol": "BTCUSDT", "timestamp": "1"})
     assert "signature" in params and len(params["signature"]) == 64
