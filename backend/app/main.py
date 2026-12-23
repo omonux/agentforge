@@ -1325,7 +1325,7 @@ async def run_workspace_agent(user_message: str) -> dict:
    values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
    if "stage" in values and values["stage"] not in ("new","qualified","proposal","won","lost"):
     return {"kind":"result","message":"Unsupported lead stage. Allowed stages: new, qualified, proposal, won, lost. Nothing was changed."}
-   if "email" in values and not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+",values["email"]):
+   if "email" in values and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",values["email"]):
     return {"kind":"result","message":"That email address does not look valid. Nothing was changed."}
    table, action = "leads", "admin.lead.update"
   elif tool == "update_support_ticket":
