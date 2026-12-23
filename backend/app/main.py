@@ -1495,7 +1495,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   )
  )
  if status_requested:
-  return {"kind":"result","message":"Workspace status is available. Trading, Testnet execution, and other operational requests are routed to their specific handlers instead of being treated as generic workspace-status queries.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
+  return {"kind":"result","message":"The AgentForge workspace is available. I can retrieve its current operational status.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
  # Explicit current/website research must enter the live source pipeline.
  if is_web_research_request(req.message):
   return await run_web_research(req.message)
@@ -1515,7 +1515,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
    return {"kind":"confirmation","action":"run_paper","message":"Run one paper-trading evaluation cycle? This may open a simulated position if approved."}
   result=await auto_trade_run_once()
   return {"kind":"result","message":"Paper-trading evaluation finished. Review the audit events and portfolio for the decision.","data":{"actions":result.get("actions",[])}}
- if re.search(r"\b(trading|trade|crypto|forex|paper[- ]trading|portfolio|open positions?|closed positions?|council|scanner|profit and loss|pnl|exchange account|btc|eth|eurusd|gbpusd|usdjpy)\b",q):
+  # Explicit exchange Testnet requests must never fall through to paper trading.
+ if re.search(r"\b(binance|bybit|okx)\b",q) and re.search(r"\b(testnet|spot test|exchange test)\b",q):
+  return await run_workspace_agent(req.message)
+if re.search(r"\b(trading|trade|crypto|forex|paper[- ]trading|portfolio|open positions?|closed positions?|council|scanner|profit and loss|pnl|exchange account|btc|eth|eurusd|gbpusd|usdjpy)\b",q):
   status=auto_trade_status()
   portfolio=await auto_paper_portfolio()
   events=auto_trade_events()
@@ -1529,7 +1532,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   )
  )
  if status_requested:
-  return {"kind":"result","message":"Workspace status is available. Trading, Testnet execution, and other operational requests are routed to their specific handlers instead of being treated as generic workspace-status queries.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
+  return {"kind":"result","message":"The AgentForge workspace is available. I can retrieve its current operational status.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
  return await run_workspace_agent(req.message)
 
 
