@@ -500,3 +500,44 @@ def test_recover_interrupted_tasks_without_leaving_ghost_running_rows(tmp_path, 
     assert waiting["status"] == "queued"
     assert orchestration["status"] == "queued"
     assert orchestration["updated"] == "restart-stamp"
+
+
+def test_provider_auth_http_errors_are_not_retried():
+    from fastapi import HTTPException
+    from app.agent_orchestrator import _is_retryable_error
+
+    assert not _is_retryable_error(HTTPException(401, "provider rejected the API key (401)"))
+    assert not _is_retryable_error(HTTPException(403, "provider denied access (403)"))
+    assert not _is_retryable_error(HTTPException(404, "provider model or endpoint was not found (404)"))
+    assert not _is_retryable_error(HTTPException(502, "Primary provider failed (provider rejected the API key); backup also failed"))
+
+
+def test_transient_provider_http_errors_are_retryable():
+    from fastapi import HTTPException
+    from app.agent_orchestrator import _is_retryable_error
+
+    assert _is_retryable_error(HTTPException(408, "provider request timed out"))
+    assert _is_retryable_error(HTTPException(429, "provider rate limit reached"))
+    assert _is_retryable_error(HTTPException(502, "upstream gateway temporarily unavailable"))
+    assert _is_retryable_error(HTTPException(503, "upstream temporarily unavailable"))
+
+
+def test_provider_error_detail_is_preserved_and_redacted():
+    from fastapi import HTTPException
+    from app.agent_orchestrator import _safe_exception_detail
+
+    detail = _safe_exception_detail(HTTPException(
+        401, "provider rejected key=sk-example-secret and Bearer abc.def.ghi"
+    ))
+    assert detail is not None
+    assert "provider rejected" in detail
+    assert "sk-example-secret" not in detail
+    assert "abc.def.ghi" not in detail
+
+
+def test_non_string_http_detail_is_serialized_safely():
+    from fastapi import HTTPException
+    from app.agent_orchestrator import _safe_exception_detail
+
+    detail = _safe_exception_detail(HTTPException(502, {"error": "upstream unavailable"}))
+    assert detail == '{"error": "upstream unavailable"}'
