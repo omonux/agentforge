@@ -290,22 +290,25 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
             raise
         except Exception as exc:
             retryable = _is_retryable_error(exc) and attempt < max_attempts
+            safe_detail = _safe_exception_detail(exc)
+            status_code = getattr(exc, "status_code", None)
             logger.warning(
-                "Orchestration specialist attempt failed: task_id=%s agent=%s attempt=%s retryable=%s error_type=%s",
+                "Orchestration specialist attempt failed: task_id=%s agent=%s attempt=%s retryable=%s error_type=%s status_code=%s detail=%s",
                 task_id, task.get("agent"), attempt, retryable, type(exc).__name__,
+                status_code, safe_detail or "unavailable",
             )
             if retryable:
                 # Bounded exponential backoff prevents hammering a provider during outages.
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 continue
-            detail = _safe_exception_detail(exc)
-            status_code = getattr(exc, "status_code", None)
+            detail = safe_detail
             if detail:
                 error = f"Specialist provider error (HTTP {status_code or 'unknown'}): {detail}"
             else:
+                status_label = f" HTTP {status_code}" if status_code is not None else ""
                 error = (
                     f"Specialist execution failed after {attempt} attempt(s) "
-                    f"({type(exc).__name__}). Check AI provider configuration and retry."
+                    f"({type(exc).__name__}{status_label}). The server log contains the redacted diagnostic detail."
                 )
             with db() as conn:
                 conn.execute(
