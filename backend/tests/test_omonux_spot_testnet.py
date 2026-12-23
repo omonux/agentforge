@@ -58,9 +58,6 @@ def test_binance_testnet_does_not_require_nonexistent_withdraw_toggle(monkeypatc
 def test_binance_testnet_blocks_sapi_paths(monkeypatch):
     from fastapi import HTTPException
 
-    async def should_not_run(*args, **kwargs):
-        raise AssertionError("No request should be sent for a /sapi path.")
-
     # The guard runs before any network client is created.
     try:
         asyncio.run(spot._binance("POST", "/sapi/v1/capital/withdraw/apply",
