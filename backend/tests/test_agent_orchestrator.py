@@ -418,6 +418,20 @@ def test_provider_temporary_failure_is_retryable():
     assert agent_orchestrator._is_retryable_error(error) is True
 
 
+def test_provider_http_status_without_detail_is_still_classified():
+    assert agent_orchestrator._is_retryable_error(HTTPException(status_code=401)) is False
+    assert agent_orchestrator._is_retryable_error(HTTPException(status_code=503)) is True
+
+
+def test_provider_failure_log_detail_is_redacted():
+    error = HTTPException(
+        status_code=502,
+        detail="Provider rejected api_key=private-value",
+    )
+    safe = agent_orchestrator._safe_exception_detail(error)
+    assert safe == "Provider rejected api_key=[redacted]"
+
+
 def test_provider_error_detail_is_safe_for_task_history():
     error = HTTPException(
         status_code=502,
