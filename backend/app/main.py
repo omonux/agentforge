@@ -1322,7 +1322,7 @@ async def run_workspace_agent(user_message: str) -> dict:
    return {"kind":"result","message":"I need the exact record ID in your request before changing a workspace record. Nothing was changed."}
   if tool == "update_lead":
    allowed_fields = {"name":120,"email":254,"company":160,"stage":20,"notes":2000}
-   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   values = {k:args[k].strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
    if "stage" in values and values["stage"] not in ("new","qualified","proposal","won","lost"):
     return {"kind":"result","message":"Unsupported lead stage. Allowed stages: new, qualified, proposal, won, lost. Nothing was changed."}
    if "email" in values and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",values["email"]):
@@ -1330,7 +1330,7 @@ async def run_workspace_agent(user_message: str) -> dict:
    table, action = "leads", "admin.lead.update"
   elif tool == "update_support_ticket":
    allowed_fields = {"status":20,"priority":20,"reply_draft":5000}
-   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   values = {k:args[k].strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
    if "status" in values and values["status"] not in ("open","in_progress","resolved","closed"):
     return {"kind":"result","message":"Unsupported ticket status. Nothing was changed."}
    if "priority" in values and values["priority"] not in ("low","normal","high","urgent"):
@@ -1338,13 +1338,13 @@ async def run_workspace_agent(user_message: str) -> dict:
    table, action = "tickets", "admin.ticket.update"
   elif tool == "update_content_draft":
    allowed_fields = {"title":180,"script":12000,"caption":3000,"status":20}
-   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   values = {k:args[k].strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
    if "status" in values and values["status"] not in ("draft","review","approved"):
     return {"kind":"result","message":"Content can only be marked draft, review or approved here. Publishing is not available. Nothing was changed."}
    table, action = "content_items", "admin.content.update"
   else:
    allowed_fields = {"name":160,"trigger_name":160,"action_plan":10000}
-   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   values = {k:args[k].strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
    if "action_plan" in values:
     try:
      from .workflow_engine import parse_plan
