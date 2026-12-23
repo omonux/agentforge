@@ -222,10 +222,10 @@ def _safe_exception_detail(exc: Exception) -> str | None:
     detail = getattr(exc, "detail", None)
     if not isinstance(detail, str):
         return None
-    detail = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", detail)
+    detail = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", detail)
     detail = re.sub(
-        r"(?i)(api[_ -]?key|secret|token)(\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1\\2[redacted]",
+        r"(?i)(api[_ -]?key|secret|token)(\s*[:=]\s*)[^\s,;]+",
+        r"\1\2[redacted]",
         detail,
     )
     return detail[:500]
