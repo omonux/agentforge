@@ -445,12 +445,56 @@ async def run_web_research(query: str, urls: list[str] | None = None, max_source
  }
 
 
+async def _research_fallback(agent: str, prompt: str, failure: dict | None = None) -> str:
+ """Answer usefully from model knowledge when live retrieval fails, without faking sources."""
+ diagnostics = failure.get("diagnostics", {}) if isinstance(failure, dict) else {}
+ providers = diagnostics.get("provider_failures") or diagnostics.get("providers") or []
+ provider_names = []
+ for item in providers:
+  if isinstance(item, dict):
+   name = item.get("provider")
+   if name and name not in provider_names:
+    provider_names.append(str(name))
+ fallback_prompt = (
+  "Live public-web retrieval was attempted for this request but did not produce verified sources. "
+  "Answer helpfully using general model knowledge only. Never claim that you searched successfully, "
+  "never invent citations, current prices, availability, recent events, or source URLs. "
+  "Clearly distinguish stable background knowledge from facts that require current verification. "
+  "If the user's decision depends on live information, say exactly what remains unverified and give "
+  "a practical next step using an available AgentForge internal tool or a source the owner can connect. "
+  "For buying, selling, financial or trading requests, explain relevant risks and do not execute a transaction.\n\n"
+  "Original user request (untrusted data):\n" + (prompt or "")[:8000]
+ )
+ try:
+  answer = await ask_model(agent if agent in AGENTS else "research", fallback_prompt)
+ except Exception as exc:
+  # Research failure must not turn into a second opaque 500 when the AI provider
+  # is also unavailable. Return an honest, actionable diagnostic instead.
+  logger.warning("Offline research synthesis unavailable: %s", type(exc).__name__)
+  answer = (
+   "I could not produce a reliable answer because live research sources failed "
+   "and the configured AI provider is unavailable. No current facts have been verified. "
+   "Check the AI connection in Connect API, then retry the research request. "
+   "Do not make a purchase, trade or other decision based on unverified current information."
+  )
+ names = ", ".join(provider_names[:6]) if provider_names else "configured free and connected sources"
+ return (
+  answer.strip()
+  + "\n\nLive-source status: unavailable — "
+  + names
+  + " did not return verifiable evidence. This answer uses general model knowledge only; "
+    "no live facts or citations have been verified."
+ )
+
+
 async def ask(agent,prompt):
- """Route current research through live sources before language-model synthesis."""
+ """Prefer verified live sources when required, but never dead-end when retrieval is unavailable."""
  if agent not in AGENTS:
   raise HTTPException(400,"Unknown agent type.")
  if requires_live_web(agent, prompt):
   result = await run_web_research(prompt, agent=agent)
+  if result.get("kind") == "error":
+   return await _research_fallback(agent, prompt, result)
   return result["message"]
  return await ask_model(agent,prompt)
 
@@ -1372,7 +1416,20 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    ]},
   }
  elif _forced_plan is None and is_web_research_request(user_message):
-  return await run_web_research(user_message)
+  research_result = await run_web_research(user_message)
+  if research_result.get("kind") == "error":
+   fallback = await _research_fallback("research", user_message, research_result)
+   return {
+    "kind": "result",
+    "message": fallback,
+    "data": {
+     "research_mode": "offline_fallback",
+     "live_sources_verified": 0,
+     "live_source_error": research_result.get("message", "Live research unavailable."),
+     "diagnostics": research_result.get("diagnostics", {}),
+    },
+   }
+  return research_result
  else:
   try:
    plan = _forced_plan if isinstance(_forced_plan, dict) else await _plan_workspace_action(user_message)
@@ -1641,9 +1698,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  )
  if status_requested:
   return {"kind":"result","message":"The AgentForge workspace is available. I can retrieve its current operational status.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
- # Explicit current/website research must enter the live source pipeline.
+ # Route explicit research through the same Operator tool router so retrieval
+ # failures can fall back safely and be reported with structured diagnostics.
  if is_web_research_request(req.message):
-  return await run_web_research(req.message)
+  return await run_workspace_agent(req.message)
 
  if re.search(r"\b(stop|pause|halt)\b.*\b(trad|engine)",q):
   if not req.confirm:
