@@ -119,10 +119,12 @@ def ensure_orchestration_tables(db) -> None:
 
 
 def recover_interrupted_orchestrations(db, stamp) -> None:
-    """Requeue interrupted internal AI work after a process restart."""
+    """Recover work interrupted by a process restart without leaving ghost-running tasks."""
     ensure_orchestration_tables(db)
     now = stamp()
     with db() as conn:
+        # Orchestrated specialist tasks are safe to retry because they only produce
+        # internal drafts. Restore one attempt so a restart does not consume a retry.
         conn.execute(
             "UPDATE tasks SET status='queued', result=NULL, error=NULL, "
             "attempt_count=CASE WHEN attempt_count>0 THEN attempt_count-1 ELSE 0 END "
@@ -132,6 +134,15 @@ def recover_interrupted_orchestrations(db, stamp) -> None:
         conn.execute(
             "UPDATE orchestrations SET status='queued', updated=? WHERE status='running'",
             (now,),
+        )
+        # Ordinary task requests run inside the HTTP request, not the durable
+        # orchestration worker. If the process exits mid-request, no worker owns
+        # them after restart. Mark them failed with a clear retry instruction.
+        conn.execute(
+            "UPDATE tasks SET status='failed', result=NULL, error=?, finished_at=? "
+            "WHERE status='running' AND id NOT IN "
+            "(SELECT task_id FROM orchestration_task_links)",
+            ("Task was interrupted by a service restart before completion. Resubmit it to retry safely.", now),
         )
 
 
