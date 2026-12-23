@@ -38,6 +38,9 @@ def _configure(monkeypatch, tmp_path, exchange):
     monkeypatch.setattr(spot, "_account", account)
     monkeypatch.setattr(spot, "_market_rules", rules)
     monkeypatch.setattr(spot, "_free_balance", lambda _exchange, _account, _asset: Decimal("100"))
+    async def available(_key, _secret, _symbol, _side):
+        return Decimal("100")
+    monkeypatch.setattr(spot, "_bybit_spot_available", available)
 
 
 def test_signatures_are_deterministic():
