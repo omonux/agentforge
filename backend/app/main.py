@@ -1359,10 +1359,10 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   return _create_agent_orchestration_response(user_message)
  if _forced_plan is None and is_brand_identity_question(user_message):
   return brand_identity_response()
- if _forced_plan is None and is_web_research_request(user_message):
-  return await run_web_research(user_message)
  if _forced_plan is None and is_workspace_read_sequence_request(user_message):
-  # Deterministic read-only actions use AgentForge's own database tools.
+  # Explicit internal workspace reads take precedence over broad freshness
+  # words such as "latest" that can otherwise trigger live-web research.
+  # Both steps are deterministic and read-only.
   plan = {
    "tool": "execute_sequence",
    "message": "",
@@ -1371,6 +1371,8 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
     {"tool": "list_tasks", "args": {}},
    ]},
   }
+ elif _forced_plan is None and is_web_research_request(user_message):
+  return await run_web_research(user_message)
  else:
   try:
    plan = _forced_plan if isinstance(_forced_plan, dict) else await _plan_workspace_action(user_message)
