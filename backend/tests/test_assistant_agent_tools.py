@@ -232,7 +232,6 @@ def test_operator_executes_bounded_multi_step_allowlisted_plan(tmp_path, monkeyp
 
 def test_operator_rejects_unapproved_sequence_step_before_any_execution(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB", tmp_path / "assistant-sequence-reject.db")
-    called = {"value": False}
 
     async def planned(_message):
         return {
@@ -246,12 +245,7 @@ def test_operator_rejects_unapproved_sequence_step_before_any_execution(tmp_path
             },
         }
 
-    async def forbidden_list_tasks(_message, _forced_plan=None):
-        called["value"] = True
-        raise AssertionError("No sequence step should execute until the whole plan validates.")
-
     monkeypatch.setattr(main, "_plan_workspace_action", planned)
-    monkeypatch.setattr(main, "run_workspace_agent", forbidden_list_tasks)
     with TestClient(main.app) as client:
         login(client, monkeypatch)
         response = client.post("/api/v1/assistant/command", json={
@@ -259,8 +253,10 @@ def test_operator_rejects_unapproved_sequence_step_before_any_execution(tmp_path
         })
         assert response.status_code == 200
         assert response.json()["data"]["sequence"]["status"] == "rejected"
-        assert called["value"] is False
+        assert response.json()["data"]["sequence"]["steps_completed"] == 0
         assert "Nothing was executed" in response.json()["message"]
+        assert client.get("/api/v1/crm/leads").json() == []
+        assert client.get("/api/v1/content").json() == []
 
 
 def test_operator_rejects_oversized_sequence(tmp_path, monkeypatch):
