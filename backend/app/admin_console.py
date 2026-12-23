@@ -119,13 +119,15 @@ def admin_overview():
     ]
     return {
         "authority": "authenticated_owner_session",
-        "mode": "read_only_foundation",
+        "mode": "owner_admin_with_audited_record_updates",
         "capabilities": {
             "workspace_inventory": True,
             "operational_counts": True,
             "integration_presence": True,
             "paper_trading_status": trading is not None,
             "audit_history": True,
+            "supported_record_updates": True,
+            "record_deletion": False,
             "configuration_mutations": False,
             "production_deployments": False,
             "secret_readback": False,
