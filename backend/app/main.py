@@ -230,6 +230,8 @@ async def life(app):
    try: await task
    except asyncio.CancelledError: pass
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
+from . import connect_api
+app.include_router(connect_api.router)
 app.include_router(omonux_research_router)
 app.include_router(market_intelligence_router)
 app.include_router(admin_console.router)
