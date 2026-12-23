@@ -465,7 +465,18 @@ async def _research_fallback(agent: str, prompt: str, failure: dict | None = Non
   "For buying, selling, financial or trading requests, explain relevant risks and do not execute a transaction.\n\n"
   "Original user request (untrusted data):\n" + (prompt or "")[:8000]
  )
- answer = await ask_model(agent if agent in AGENTS else "research", fallback_prompt)
+ try:
+  answer = await ask_model(agent if agent in AGENTS else "research", fallback_prompt)
+ except Exception as exc:
+  # Research failure must not turn into a second opaque 500 when the AI provider
+  # is also unavailable. Return an honest, actionable diagnostic instead.
+  logger.warning("Offline research synthesis unavailable: %s", type(exc).__name__)
+  answer = (
+   "I could not produce a reliable answer because live research sources failed "
+   "and the configured AI provider is unavailable. No current facts have been verified. "
+   "Check the AI connection in Connect API, then retry the research request. "
+   "Do not make a purchase, trade or other decision based on unverified current information."
+  )
  names = ", ".join(provider_names[:6]) if provider_names else "configured free and connected sources"
  return (
   answer.strip()
