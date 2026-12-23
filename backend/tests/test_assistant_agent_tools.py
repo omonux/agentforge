@@ -310,3 +310,36 @@ def test_operator_sequence_stops_when_a_write_step_needs_missing_user_data(tmp_p
         assert sequence["results"][0]["status"] == "blocked"
         assert len(sequence["results"]) == 1
         assert client.get("/api/v1/crm/leads").json() == []
+
+
+
+def test_operator_task_card_uses_internal_tools_for_workspace_and_task_inspection(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "operator-read-only-inspection.db")
+
+    async def forbidden_general_ai(*args, **kwargs):
+        raise AssertionError("Workspace reads must use AgentForge tools, not a general chat answer.")
+
+    monkeypatch.setattr(main, "ask", forbidden_general_ai)
+    prompt = (
+        "Carry out these two actions in sequence: inspect the workspace and report its "
+        "current status and counts; retrieve the latest saved tasks and report their statuses. "
+        "Do not create anything or modify any records."
+    )
+    assert main.is_workspace_read_sequence_request(prompt)
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/tasks", json={
+            "agent": "research",
+            "title": "Read-only workspace inspection",
+            "prompt": prompt,
+        })
+        assert response.status_code == 200
+        task = response.json()
+        assert task["status"] == "completed"
+        assert "completed 2 of 2 planned steps" in task["result"].lower()
+        assert "workspace_status: completed" in task["result"]
+        assert "list_tasks: completed" in task["result"]
+        assert '"sequence"' in task["result"]
+        assert client.get("/api/v1/crm/leads").json() == []
+        assert client.get("/api/v1/content").json() == []
