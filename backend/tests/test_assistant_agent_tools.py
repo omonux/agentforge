@@ -362,7 +362,7 @@ def test_research_task_falls_back_when_all_free_sources_time_out(tmp_path, monke
     async def offline_model(agent, prompt):
         calls["model"] += 1
         assert agent == "research"
-        assert "must not pretend" in prompt.lower()
+        assert "never claim that you searched successfully" in prompt.lower()
         return "Here is general background guidance, with current facts clearly unverified."
 
     monkeypatch.setattr(main, "run_web_research", failed_web_research)
