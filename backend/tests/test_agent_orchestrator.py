@@ -361,3 +361,40 @@ def test_business_objective_keeps_business_specialists(tmp_path):
     )
     roles = {task["agent"] for task in plan["tasks"]}
     assert roles == {"research", "sales", "content", "support", "automation"}
+
+
+def test_dependency_context_uses_real_newlines(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-context.db")
+    with main.db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT, "
+            "attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, "
+            "started_at TEXT, finished_at TEXT)"
+        )
+
+    captured = {}
+
+    async def capture_prompt(agent, prompt):
+        captured["prompt"] = prompt
+        return "Downstream result."
+
+    task = {
+        "id": "context-test-task",
+        "agent": "frontend",
+        "prompt": "Implement the frontend using the verified backend contract.",
+        "max_attempts": 1,
+    }
+    result = asyncio.run(agent_orchestrator._execute_ready_task(
+        task,
+        {"backend": "Verified backend API contract."},
+        main.db,
+        capture_prompt,
+        main.stamp,
+    ))
+
+    assert result == "completed"
+    prompt = captured["prompt"]
+    assert "\\n" not in prompt
+    assert "\n\nVerified internal outputs" in prompt
+    assert "\n--- Backend output ---\nVerified backend API contract.\n" in prompt
