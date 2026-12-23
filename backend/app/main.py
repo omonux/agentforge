@@ -1189,6 +1189,12 @@ async def _plan_workspace_action(user_message: str) -> dict:
   "list_leads": "Read CRM leads.",
   "list_content": "Read saved content drafts.",
   "list_support_tickets": "Read saved support tickets.",
+  "admin_overview": "Read the owner admin snapshot from the configured production database; never expose secret values.",
+  "admin_audit": "Read recent administrative audit events.",
+  "update_lead": "Update explicitly identified CRM lead fields; requires the exact existing lead ID and only name/email/company/stage/notes.",
+  "update_support_ticket": "Update explicitly identified support ticket status, priority or reply draft; never send a reply.",
+  "update_content_draft": "Update an unpublished content draft; never publish it.",
+  "update_workflow_draft": "Update a workflow draft after validating its action plan; never activate or run it.",
   "create_task": "Run and save one supported AgentForge AI task; requires agent, title, prompt.",
   "create_orchestration": "Create and queue one durable multi-agent plan across configured specialists; requires objective.",
   "create_content_draft": "Generate and save an unpublished Content Studio draft; requires title, channel, format.",
@@ -1207,6 +1213,12 @@ async def _plan_workspace_action(user_message: str) -> dict:
   "Paper trading controls are handled separately by AgentForge's explicit confirmation flow. "
   "Schema: {\"tool\": string, \"message\": string, \"args\": object}. "
   "Allowed tools and argument keys: " + json.dumps(allowed, ensure_ascii=False) + ". "
+  "For admin_overview and admin_audit use empty args. "
+  "For update_lead use id plus one or more of name, email, company, stage, notes. "
+  "For update_support_ticket use id plus one or more of status (open/in_progress/resolved/closed), priority (low/normal/high/urgent), reply_draft. "
+  "For update_content_draft use id plus one or more of title, script, caption, status (draft/review/approved). "
+  "For update_workflow_draft use id plus name, trigger_name, and/or action_plan (JSON array of allowed actions). "
+  "Never plan delete, publish, send, deploy, secret access, arbitrary SQL, or live financial actions. "
   "For create_task args use agent (support/sales/content/automation/research), title, prompt. "
   "For create_orchestration args use objective (the complete original request). "
   "For list_orchestrations args use an empty object. "
@@ -1298,6 +1310,63 @@ async def run_workspace_agent(user_message: str) -> dict:
   recent = get_tickets()[:20]
   detail = "; ".join(f"{item.get('subject','Ticket')} — {item.get('status','open')}" for item in recent)
   return {"kind":"result","message":message or (f"Recent support tickets: {detail}" if recent else "There are no saved support tickets yet."),"data":{"tickets":recent}}
+ if tool == "admin_overview":
+  snapshot = admin_console.admin_overview()
+  return {"kind":"result","message":"Owner admin overview loaded from AgentForge's configured database. This view exposes operational metadata only; secrets remain hidden.","data":snapshot}
+ if tool == "admin_audit":
+  audit = admin_console.admin_audit(limit=50)
+  return {"kind":"result","message":f"Loaded {audit['count']} recent admin audit events.","data":audit}
+ if tool in ("update_lead","update_support_ticket","update_content_draft","update_workflow_draft"):
+  record_id = _assistant_text(args,"id",80)
+  if not record_id or record_id.casefold() not in user_message.casefold():
+   return {"kind":"result","message":"I need the exact record ID in your request before changing a workspace record. Nothing was changed."}
+  if tool == "update_lead":
+   allowed_fields = {"name":120,"email":254,"company":160,"stage":20,"notes":2000}
+   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   if "stage" in values and values["stage"] not in ("new","qualified","proposal","won","lost"):
+    return {"kind":"result","message":"Unsupported lead stage. Allowed stages: new, qualified, proposal, won, lost. Nothing was changed."}
+   if "email" in values and not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+",values["email"]):
+    return {"kind":"result","message":"That email address does not look valid. Nothing was changed."}
+   table, action = "leads", "admin.lead.update"
+  elif tool == "update_support_ticket":
+   allowed_fields = {"status":20,"priority":20,"reply_draft":5000}
+   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   if "status" in values and values["status"] not in ("open","in_progress","resolved","closed"):
+    return {"kind":"result","message":"Unsupported ticket status. Nothing was changed."}
+   if "priority" in values and values["priority"] not in ("low","normal","high","urgent"):
+    return {"kind":"result","message":"Unsupported ticket priority. Nothing was changed."}
+   table, action = "tickets", "admin.ticket.update"
+  elif tool == "update_content_draft":
+   allowed_fields = {"title":180,"script":12000,"caption":3000,"status":20}
+   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   if "status" in values and values["status"] not in ("draft","review","approved"):
+    return {"kind":"result","message":"Content can only be marked draft, review or approved here. Publishing is not available. Nothing was changed."}
+   table, action = "content_items", "admin.content.update"
+  else:
+   allowed_fields = {"name":160,"trigger_name":160,"action_plan":10000}
+   values = {k:v.strip()[:limit] for k,limit in allowed_fields.items() if isinstance(args.get(k),str) and args[k].strip()}
+   if "action_plan" in values:
+    try:
+     from .workflow_engine import parse_plan
+     values["action_plan"] = json.dumps(parse_plan(values["action_plan"]))
+    except (HTTPException,ValueError,TypeError):
+     return {"kind":"result","message":"That workflow action plan contains unsupported steps. Nothing was changed."}
+   table, action = "workflows", "admin.workflow.update"
+  if not values:
+   return {"kind":"result","message":"Tell me which supported fields to change. Nothing was changed."}
+  with db() as conn:
+   existing = conn.execute(f"SELECT id FROM {table} WHERE id=?", (record_id,)).fetchone()
+   if not existing:
+    return {"kind":"result","message":f"No {table.replace('_',' ')} record was found with that ID. Nothing was changed."}
+   assignments = ", ".join(f"{field}=?" for field in values)
+   params = list(values.values())
+   if table in ("leads","tickets","content_items","workflows") and "updated" in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}:
+    assignments += ", updated=?"
+    params.append(stamp())
+   params.append(record_id)
+   conn.execute(f"UPDATE {table} SET {assignments} WHERE id=?", tuple(params))
+   admin_console._audit(conn, action, {"record_id":record_id,"fields":sorted(values.keys())})
+  return {"kind":"result","message":f"Updated {table.replace('_',' ')} record {record_id}. The change was saved to the workspace database and recorded in the admin audit log. No external message or publication was sent.","data":{"record_id":record_id,"updated_fields":sorted(values.keys()),"audit_action":action}}
  if tool == "create_task":
   agent = _assistant_text(args,"agent",30) or "research"
   title = _assistant_text(args,"title",120)
