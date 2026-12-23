@@ -678,7 +678,6 @@ async def draft_reply(ident:str):
          +f"Subject: {ticket['subject']}\n"
          +f"Message: {ticket['message']}")
  result=await ask("support",prompt)
- result=await ask("support",prompt)
  with db() as c: c.execute("UPDATE tickets SET reply_draft=?,updated=? WHERE id=?",(result,stamp(),ident))
  return one("SELECT * FROM tickets WHERE id=?",(ident,))
 # --- Content production board: draft -> review -> approved; publishing is intentionally not automated ---
