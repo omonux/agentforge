@@ -1405,7 +1405,20 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    ]},
   }
  elif _forced_plan is None and is_web_research_request(user_message):
-  return await run_web_research(user_message)
+  research_result = await run_web_research(user_message)
+  if research_result.get("kind") == "error":
+   fallback = await _research_fallback("research", user_message, research_result)
+   return {
+    "kind": "result",
+    "message": fallback,
+    "data": {
+     "research_mode": "offline_fallback",
+     "live_sources_verified": 0,
+     "live_source_error": research_result.get("message", "Live research unavailable."),
+     "diagnostics": research_result.get("diagnostics", {}),
+    },
+   }
+  return research_result
  else:
   try:
    plan = _forced_plan if isinstance(_forced_plan, dict) else await _plan_workspace_action(user_message)
@@ -1674,9 +1687,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  )
  if status_requested:
   return {"kind":"result","message":"The AgentForge workspace is available. I can retrieve its current operational status.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
- # Explicit current/website research must enter the live source pipeline.
+ # Route explicit research through the same Operator tool router so retrieval
+ # failures can fall back safely and be reported with structured diagnostics.
  if is_web_research_request(req.message):
-  return await run_web_research(req.message)
+  return await run_workspace_agent(req.message)
 
  if re.search(r"\b(stop|pause|halt)\b.*\b(trad|engine)",q):
   if not req.confirm:
