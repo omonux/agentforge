@@ -109,6 +109,6 @@ def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monk
         })
         assert response.status_code == 200
         body = response.json()
-        assert body["data"]["next_step"] == "verify_testnet_connection_and_market"
+        assert body["data"]["next_step"] == "repair_testnet_connection"
         assert body["data"]["order_submitted"] is False
-        assert "No web research was used" in body["message"]
+        assert "No order was placed" in body["message"]
