@@ -1,0 +1,332 @@
+"""Explicitly confirmed Binance/Bybit SPOT testnet execution.
+
+This module is pinned to official testnet hosts, reads only the existing
+non-live encrypted credential names, and never enables margin or derivatives.
+Orders are LIMIT IOC with a 0.5% price guard, typed confirmation, $25/order
+and $100 combined daily notional caps. No unattended execution is provided.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import time
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from .main import db, stamp
+from .omonux_integrations import read_secret
+
+router = APIRouter(prefix="/api/v1/trading/spot-testnet", tags=["OMONUX Spot Testnet"])
+BINANCE_HOST = "https://testnet.binance.vision"
+BYBIT_HOST = "https://api-testnet.bybit.com"
+RECV_WINDOW = "5000"
+MAX_ORDER = Decimal("25")
+MAX_DAILY = Decimal("100")
+PRICE_GUARD = Decimal("0.005")
+TTL = 60
+
+
+def ensure_tables():
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_orders (
+            id TEXT PRIMARY KEY, exchange_name TEXT NOT NULL, symbol TEXT NOT NULL,
+            side TEXT NOT NULL, quantity TEXT NOT NULL, reference_price TEXT NOT NULL,
+            limit_price TEXT NOT NULL, notional_usdt TEXT NOT NULL,
+            client_order_id TEXT NOT NULL UNIQUE, exchange_order_id TEXT,
+            state TEXT NOT NULL, created_at TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            confirmation TEXT NOT NULL, response TEXT
+        )""")
+
+
+def dec(value, label):
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise HTTPException(400, f"Invalid {label}.")
+    if not result.is_finite():
+        raise HTTPException(400, f"Invalid {label}.")
+    return result
+
+
+def _credentials(exchange: str):
+    prefix = "binance" if exchange == "binance" else "bybit"
+    key, secret = read_secret(f"{prefix}_api_key"), read_secret(f"{prefix}_api_secret")
+    if not key or not secret:
+        raise HTTPException(409, f"Save {exchange.title()} TESTNET credentials first. Never use LIVE credentials here.")
+    return key, secret
+
+
+def _binance_sign(secret: str, params: dict) -> dict:
+    values = dict(params)
+    values["signature"] = hmac.new(secret.encode(), urlencode(values).encode(), hashlib.sha256).hexdigest()
+    return values
+
+
+async def _binance(method: str, path: str, key: str, secret: str, params=None, private=True):
+    values = dict(params or {})
+    if private:
+        values.update({"recvWindow": RECV_WINDOW, "timestamp": str(int(time.time() * 1000))})
+        values = _binance_sign(secret, values)
+    try:
+        async with httpx.AsyncClient(timeout=12) as client:
+            response = await client.request(method, BINANCE_HOST + path, params=values,
+                                            headers={"X-MBX-APIKEY": key})
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPStatusError:
+        raise HTTPException(502, "Binance Spot Testnet rejected the request. Check testnet credentials, permissions and symbol rules.")
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(502, "Binance Spot Testnet could not confirm the request. Check testnet order history before retrying.")
+
+
+def _bybit_sign(secret: str, timestamp: str, key: str, payload: str) -> str:
+    raw = timestamp + key + RECV_WINDOW + payload
+    return hmac.new(secret.encode(), raw.encode(), hashlib.sha256).hexdigest()
+
+
+async def _bybit(method: str, path: str, key: str, secret: str, params=None, body=None, private=True):
+    params, body = params or {}, body or {}
+    timestamp = str(int(time.time() * 1000))
+    query = urlencode(sorted((str(k), str(v)) for k, v in params.items()))
+    body_text = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+    headers = {"Content-Type": "application/json"}
+    if private:
+        payload = query if method == "GET" else body_text
+        headers.update({
+            "X-BAPI-API-KEY": key, "X-BAPI-TIMESTAMP": timestamp,
+            "X-BAPI-RECV-WINDOW": RECV_WINDOW,
+            "X-BAPI-SIGN": _bybit_sign(secret, timestamp, key, payload),
+            "X-BAPI-SIGN-TYPE": "2",
+        })
+    try:
+        async with httpx.AsyncClient(timeout=12) as client:
+            if method == "GET":
+                response = await client.get(BYBIT_HOST + path, params=params, headers=headers)
+            else:
+                response = await client.post(BYBIT_HOST + path, content=body_text, headers=headers)
+        response.raise_for_status()
+        data = response.json()
+        if data.get("retCode") != 0:
+            raise HTTPException(502, "Bybit Spot Testnet rejected the request. Check testnet permissions, balance and symbol rules.")
+        return data.get("result", {})
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Bybit Spot Testnet could not confirm the request. Check testnet order history before retrying.")
+
+
+async def _account(exchange: str, key: str, secret: str):
+    if exchange == "binance":
+        account = await _binance("GET", "/api/v3/account", key, secret)
+        if account.get("canTrade") is not True or account.get("canWithdraw") is not False:
+            raise HTTPException(403, "Binance testnet key must allow Spot trading and explicitly disable withdrawals.")
+        return account
+    info = await _bybit("GET", "/v5/user/query-api", key, secret)
+    permissions = info.get("permissions") or {}
+    if info.get("readOnly") or "SpotTrade" not in permissions.get("Spot", []):
+        raise HTTPException(403, "Bybit testnet key must have SpotTrade permission and be read/write.")
+    if "Withdraw" in permissions.get("Wallet", []):
+        raise HTTPException(403, "Remove withdrawal permission from the Bybit testnet API key.")
+    return await _bybit("GET", "/v5/account/wallet-balance", key, secret, {"accountType": "UNIFIED"})
+
+
+async def _market_rules(exchange: str, symbol: str, key: str, secret: str):
+    if exchange == "binance":
+        info, ticker = await _binance("GET", "/api/v3/exchangeInfo", key, secret, {"symbol": symbol}, private=False), await _binance("GET", "/api/v3/ticker/bookTicker", key, secret, {"symbol": symbol}, private=False)
+        item = next((x for x in info.get("symbols", []) if x.get("symbol") == symbol), None)
+        if not item or item.get("status") != "TRADING" or not item.get("isSpotTradingAllowed"):
+            raise HTTPException(400, "Symbol is not enabled for Binance Spot Testnet trading.")
+        filters = {x["filterType"]: x for x in item.get("filters", [])}
+        lot = filters.get("LOT_SIZE", {})
+        tick = dec(filters.get("PRICE_FILTER", {}).get("tickSize", "0"), "price tick")
+        step = dec(lot.get("stepSize", "0"), "quantity step")
+        if tick <= 0 or step <= 0:
+            raise HTTPException(502, "Binance returned invalid trading filters.")
+        bid, ask = dec(ticker.get("bidPrice"), "best bid"), dec(ticker.get("askPrice"), "best ask")
+        return {"price": (bid + ask) / 2, "bid": bid, "ask": ask, "tick": tick, "step": step,
+                "min_qty": dec(lot.get("minQty", "0"), "minimum quantity"),
+                "max_qty": dec(lot.get("maxQty", "0"), "maximum quantity"),
+                "min_notional": dec((filters.get("NOTIONAL") or filters.get("MIN_NOTIONAL") or {}).get("minNotional", "0"), "minimum notional")}
+    info = await _bybit("GET", "/v5/market/instruments-info", key, secret, {"category": "spot", "symbol": symbol}, private=False)
+    ticker = await _bybit("GET", "/v5/market/orderbook", key, secret, {"category": "spot", "symbol": symbol, "limit": 1}, private=False)
+    item = next((x for x in info.get("list", []) if x.get("symbol") == symbol), None)
+    if not item or item.get("status") != "Trading":
+        raise HTTPException(400, "Symbol is not enabled for Bybit Spot Testnet trading.")
+    lot = item.get("lotSizeFilter", {})
+    price_filter = item.get("priceFilter", {})
+    tick = dec(price_filter.get("tickSize", "0"), "price tick")
+    step = dec(lot.get("basePrecision", lot.get("qtyStep", "0")), "quantity step")
+    if tick <= 0 or step <= 0:
+        raise HTTPException(502, "Bybit returned invalid Spot trading filters.")
+    bids, asks = ticker.get("b", []), ticker.get("a", [])
+    if not bids or not asks:
+        raise HTTPException(502, "Bybit Spot order book is empty.")
+    bid, ask = dec(bids[0][0], "best bid"), dec(asks[0][0], "best ask")
+    return {"price": (bid + ask) / 2, "bid": bid, "ask": ask, "tick": tick, "step": step,
+            "min_qty": dec(lot.get("minOrderQty", "0"), "minimum quantity"),
+            "max_qty": dec(lot.get("maxOrderQty", "0"), "maximum quantity"),
+            "min_notional": dec(lot.get("minOrderAmt", "0"), "minimum notional")}
+
+
+def _free_balance(exchange: str, account: dict, asset: str) -> Decimal:
+    if exchange == "binance":
+        row = next((x for x in account.get("balances", []) if x.get("asset") == asset), {})
+        return dec(row.get("free", "0"), f"{asset} free balance")
+    accounts = account.get("list", [])
+    for wallet in accounts:
+        for coin in wallet.get("coin", []):
+            if coin.get("coin") == asset:
+                # Bybit Unified wallet's availableToWithdraw is the conservative
+                # field exposed by this endpoint; reject if absent, never guess.
+                raw = coin.get("availableToWithdraw")
+                if raw in (None, ""):
+                    raise HTTPException(409, f"Bybit did not return an available {asset} balance for a safe preview.")
+                return dec(raw, f"{asset} available balance")
+    return Decimal("0")
+
+
+class Preview(BaseModel):
+    exchange: str = Field(pattern="^(binance|bybit)$")
+    symbol: str = Field(min_length=5, max_length=20, pattern="^[A-Za-z0-9]+$")
+    side: str = Field(pattern="^(BUY|SELL|buy|sell)$")
+    quantity: Decimal = Field(gt=0, max_digits=24, decimal_places=12)
+
+
+class Confirm(BaseModel):
+    preview_id: str = Field(min_length=36, max_length=36)
+    confirmation: str = Field(min_length=15, max_length=80)
+
+
+def _day_start():
+    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+
+@router.get("/status")
+def status():
+    ensure_tables()
+    with db() as conn:
+        rows = conn.execute("SELECT exchange_name,state,COUNT(*) AS count FROM spot_testnet_orders GROUP BY exchange_name,state").fetchall()
+        recent = conn.execute("SELECT id,exchange_name,symbol,side,quantity,limit_price,notional_usdt,state,created_at,exchange_order_id FROM spot_testnet_orders ORDER BY created_at DESC LIMIT 20").fetchall()
+    return {"mode": "SPOT_TESTNET_ONLY", "automatic_orders": False, "live_credentials_used": False,
+            "limits_usdt": {"per_order": str(MAX_ORDER), "combined_daily": str(MAX_DAILY)},
+            "exchanges": ["Binance Spot Testnet", "Bybit Spot Testnet"],
+            "counts": [dict(x) for x in rows], "recent_orders": [dict(x) for x in recent]}
+
+
+@router.post("/preview")
+async def preview(request: Preview):
+    ensure_tables()
+    exchange, symbol, side = request.exchange.lower(), request.symbol.upper(), request.side.upper()
+    if not symbol.endswith("USDT"):
+        raise HTTPException(400, "Only USDT-quoted Spot pairs are supported.")
+    key, secret = _credentials(exchange)
+    account = await _account(exchange, key, secret)
+    rules = await _market_rules(exchange, symbol, key, secret)
+    qty = request.quantity
+    if qty % rules["step"] != 0 or qty < rules["min_qty"] or (rules["max_qty"] > 0 and qty > rules["max_qty"]):
+        raise HTTPException(400, "Quantity does not satisfy the exchange Spot lot-size rules.")
+    # IOC limit prices are capped at 0.5% through the opposite side of book.
+    raw_limit = rules["ask"] * (Decimal("1") + PRICE_GUARD) if side == "BUY" else rules["bid"] * (Decimal("1") - PRICE_GUARD)
+    rounding = ROUND_UP if side == "BUY" else ROUND_DOWN
+    limit_price = (raw_limit / rules["tick"]).to_integral_value(rounding=rounding) * rules["tick"]
+    notional = qty * limit_price
+    if notional > MAX_ORDER:
+        raise HTTPException(400, f"Order notional exceeds the {MAX_ORDER} USDT per-order cap.")
+    if notional < rules["min_notional"]:
+        raise HTTPException(400, f"Order is below the exchange minimum notional of {rules['min_notional']} USDT.")
+    base, quote = symbol[:-4], "USDT"
+    needed_asset, needed = (quote, notional) if side == "BUY" else (base, qty)
+    if _free_balance(exchange, account, needed_asset) < needed:
+        raise HTTPException(400, f"Insufficient available {needed_asset} testnet balance.")
+    preview_id, client_id = str(uuid.uuid4()), "omx-" + uuid.uuid4().hex[:24]
+    expires = int(time.time()) + TTL
+    confirmation = f"CONFIRM {exchange.upper()} TESTNET {side} {symbol}"
+    with db() as conn:
+        used = conn.execute("SELECT COALESCE(SUM(CAST(notional_usdt AS REAL)),0) FROM spot_testnet_orders WHERE state IN ('submitting','submitted','unknown') AND created_at >= ?", (_day_start(),)).fetchone()[0]
+        if dec(used, "daily usage") + notional > MAX_DAILY:
+            raise HTTPException(409, "Combined Binance and Bybit Spot Testnet daily cap would be exceeded.")
+        conn.execute("""INSERT INTO spot_testnet_orders(id,exchange_name,symbol,side,quantity,reference_price,limit_price,notional_usdt,client_order_id,state,created_at,expires_at,confirmation)
+                        VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+                     (preview_id, exchange, symbol, side, str(qty), str(rules["price"]), str(limit_price), str(notional), client_id, stamp(), expires, confirmation))
+    return {"preview_id": preview_id, "exchange": exchange.title() + " Spot Testnet", "symbol": symbol,
+            "side": side, "quantity": str(qty), "reference_price": str(rules["price"]),
+            "limit_price": str(limit_price), "time_in_force": "IOC", "max_notional_usdt": str(notional),
+            "price_guard_percent": "0.5", "expires_at": expires, "confirmation_text": confirmation,
+            "warning": "TESTNET ONLY. LIMIT IOC may partially fill or expire unfilled. Spot order endpoints do not attach a guaranteed stop-loss. No live funds are used."}
+
+
+@router.post("/confirm")
+async def confirm(request: Confirm):
+    ensure_tables()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM spot_testnet_orders WHERE id=?", (request.preview_id,)).fetchone()
+    if not row or row["state"] != "pending":
+        raise HTTPException(404, "Pending Spot Testnet preview not found or already used.")
+    if int(time.time()) > int(row["expires_at"]):
+        with db() as conn:
+            conn.execute("UPDATE spot_testnet_orders SET state='expired' WHERE id=? AND state='pending'", (request.preview_id,))
+        raise HTTPException(410, "Preview expired. Create a new preview.")
+    if request.confirmation != row["confirmation"]:
+        raise HTTPException(400, f'Type exactly "{row["confirmation"]}" to confirm.')
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        used = conn.execute("SELECT COALESCE(SUM(CAST(notional_usdt AS REAL)),0) FROM spot_testnet_orders WHERE state IN ('submitting','submitted','unknown') AND created_at >= ?", (_day_start(),)).fetchone()[0]
+        if dec(used, "daily usage") + dec(row["notional_usdt"], "order notional") > MAX_DAILY:
+            raise HTTPException(409, "Combined daily Spot Testnet cap has been reached.")
+        claimed = conn.execute("UPDATE spot_testnet_orders SET state='submitting' WHERE id=? AND state='pending'", (request.preview_id,)).rowcount
+        if claimed != 1:
+            raise HTTPException(409, "This preview is already being processed.")
+    exchange = row["exchange_name"]
+    try:
+        key, secret = _credentials(exchange)
+        account = await _account(exchange, key, secret)
+        # Refresh the order book and reject if price moved more than the guard.
+        rules = await _market_rules(exchange, row["symbol"], key, secret)
+        reference = dec(row["reference_price"], "preview reference")
+        if abs(rules["price"] - reference) / reference > PRICE_GUARD:
+            raise HTTPException(409, "Spot price moved more than 0.5% since preview. Do not reuse this preview.")
+        if exchange == "binance":
+            payload = {"symbol": row["symbol"], "side": row["side"], "type": "LIMIT",
+                       "timeInForce": "IOC", "quantity": row["quantity"], "price": row["limit_price"],
+                       "newClientOrderId": row["client_order_id"], "newOrderRespType": "FULL"}
+            result = await _binance("POST", "/api/v3/order", key, secret, payload)
+            order_id, state = str(result.get("orderId", "")), str(result.get("status", "UNKNOWN")).lower()
+        else:
+            payload = {"category": "spot", "symbol": row["symbol"],
+                       "side": "Buy" if row["side"] == "BUY" else "Sell",
+                       "orderType": "Limit", "qty": row["quantity"], "price": row["limit_price"],
+                       "timeInForce": "IOC", "isLeverage": 0, "orderLinkId": row["client_order_id"]}
+            result = await _bybit("POST", "/v5/order/create", key, secret, body=payload)
+            order_id, state = str(result.get("orderId", "")), "acknowledged"
+        if not order_id:
+            raise HTTPException(502, "Exchange returned no order ID. Check testnet order history; never retry this preview.")
+        with db() as conn:
+            conn.execute("UPDATE spot_testnet_orders SET state='submitted',exchange_order_id=?,response=? WHERE id=? AND state='submitting'",
+                         (order_id, json.dumps(result), request.preview_id))
+        return {"submitted": True, "exchange": exchange.title() + " Spot Testnet",
+                "exchange_order_id": order_id, "client_order_id": row["client_order_id"],
+                "exchange_status": state, "response": result,
+                "notice": "Testnet order acknowledged. Verify final fills in the exchange order history; do not retry this preview."}
+    except HTTPException as exc:
+        with db() as conn:
+            conn.execute("UPDATE spot_testnet_orders SET state='unknown',response=? WHERE id=? AND state='submitting'",
+                         (json.dumps({"error": str(exc.detail)}), request.preview_id))
+        raise
+
+
+@router.get("/orders")
+def orders(limit: int = 50):
+    if limit < 1 or limit > 200:
+        raise HTTPException(400, "Limit must be between 1 and 200.")
+    ensure_tables()
+    with db() as conn:
+        rows = conn.execute("SELECT id,exchange_name,symbol,side,quantity,reference_price,limit_price,notional_usdt,client_order_id,exchange_order_id,state,created_at FROM spot_testnet_orders ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(row) for row in rows]
