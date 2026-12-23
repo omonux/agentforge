@@ -343,3 +343,70 @@ def test_operator_task_card_uses_internal_tools_for_workspace_and_task_inspectio
         assert '"sequence"' in task["result"]
         assert client.get("/api/v1/crm/leads").json() == []
         assert client.get("/api/v1/content").json() == []
+
+
+def test_research_task_falls_back_when_all_free_sources_time_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "research-fallback.db")
+    calls = {"model": 0, "web": 0}
+
+    async def failed_web_research(*args, **kwargs):
+        calls["web"] += 1
+        return {
+            "kind": "error",
+            "message": "AgentForge could not retrieve live web results (Bing RSS: timed out).",
+            "diagnostics": {
+                "provider_failures": [{"provider": "Bing RSS", "category": "timeout"}]
+            },
+        }
+
+    async def offline_model(agent, prompt):
+        calls["model"] += 1
+        assert agent == "research"
+        assert "must not pretend" in prompt.lower()
+        return "Here is general background guidance, with current facts clearly unverified."
+
+    monkeypatch.setattr(main, "run_web_research", failed_web_research)
+    monkeypatch.setattr(main, "ask_model", offline_model)
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/tasks", json={
+            "agent": "research",
+            "title": "Research fallback test",
+            "prompt": "Find the latest information about selling digital products online.",
+        })
+
+    assert response.status_code == 200
+    task = response.json()
+    assert task["status"] == "completed"
+    assert "general background guidance" in task["result"]
+    assert "Live-source status: unavailable" in task["result"]
+    assert "no live facts or citations have been verified" in task["result"]
+    assert calls == {"model": 1, "web": 1}
+
+
+def test_operator_research_timeout_returns_structured_offline_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "operator-research-fallback.db")
+
+    async def failed_web_research(*args, **kwargs):
+        return {
+            "kind": "error",
+            "message": "All free search providers timed out.",
+            "diagnostics": {"provider_failures": [{"provider": "DuckDuckGo", "category": "timeout"}]},
+        }
+
+    async def offline_model(agent, prompt):
+        return "I can explain the general approach, but cannot verify today's prices."
+
+    monkeypatch.setattr(main, "run_web_research", failed_web_research)
+    monkeypatch.setattr(main, "ask_model", offline_model)
+
+    result = main.asyncio.run(main.run_workspace_agent(
+        "Search the web for current options for selling products online."
+    ))
+
+    assert result["kind"] == "result"
+    assert result["data"]["research_mode"] == "offline_fallback"
+    assert result["data"]["live_sources_verified"] == 0
+    assert "Live-source status: unavailable" in result["message"]
+    assert "cannot verify today's prices" in result["message"]
