@@ -1518,7 +1518,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  # Explicit exchange Testnet requests must never fall through to paper trading.
  if re.search(r"\b(binance|bybit|okx)\b",q) and re.search(r"\b(testnet|spot test|exchange test)\b",q):
   return await run_workspace_agent(req.message)
-if re.search(r"\b(trading|trade|crypto|forex|paper[- ]trading|portfolio|open positions?|closed positions?|council|scanner|profit and loss|pnl|exchange account|btc|eth|eurusd|gbpusd|usdjpy)\b",q):
+ if re.search(r"\b(trading|trade|crypto|forex|paper[- ]trading|portfolio|open positions?|closed positions?|council|scanner|profit and loss|pnl|exchange account|btc|eth|eurusd|gbpusd|usdjpy)\b",q):
   status=auto_trade_status()
   portfolio=await auto_paper_portfolio()
   events=auto_trade_events()
