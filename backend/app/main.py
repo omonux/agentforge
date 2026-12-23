@@ -1299,6 +1299,22 @@ def _create_agent_orchestration_response(user_message: str) -> dict:
 
 async def run_workspace_agent(user_message: str) -> dict:
  """Execute validated, allowlisted AgentForge actions and return only verified results."""
+ # Exchange Testnet execution is an internal AgentForge workflow, never a web-research task.
+ import re
+ testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
+ if testnet_match:
+  from .omonux_spot_testnet import status as spot_testnet_status
+  snapshot = spot_testnet_status()
+  return {
+   "kind": "result",
+   "message": (
+    "Opened the AgentForge Spot Testnet execution workflow directly. No web research was used and no order was placed. "
+    "The Testnet module is available with a $25 per-order cap, $100 combined daily cap, LIMIT IOC, and explicit typed confirmation. "
+    "Next I must verify the saved TESTNET credentials and account permissions, then obtain a live Testnet quote and create an order preview. "
+    "I will not choose BUY/SELL or quantity on your behalf, and I will not submit without your exact confirmation."
+   ),
+   "data": {"testnet": snapshot, "next_step": "verify_testnet_connection_and_market", "order_submitted": False}
+  }
  if is_orchestration_request(user_message):
   return _create_agent_orchestration_response(user_message)
  if is_brand_identity_question(user_message):
