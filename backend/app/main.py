@@ -271,16 +271,16 @@ async def ask_model(agent,prompt):
   try:
    source_context = await repository_context(agent, prompt)
    if source_context:
-    prompt = prompt + "\\n\\n" + source_context
+    prompt = prompt + "\n\n" + source_context
    else:
     prompt = prompt + (
-     "\\n\\nGITHUB SOURCE ACCESS STATUS: No GitHub token is configured in the encrypted Connect API vault or GITHUB_TOKEN environment variable. "
+     "\n\nGITHUB SOURCE ACCESS STATUS: No GitHub token is configured in the encrypted Connect API vault or GITHUB_TOKEN environment variable. "
      "Do not claim repository inspection. Ask the owner to connect a fine-grained token with Contents: read access."
     )
   except Exception as exc:
    logger.warning("Read-only GitHub source inspection failed: %s", type(exc).__name__)
    prompt = prompt + (
-    f"\\n\\nGITHUB SOURCE ACCESS STATUS: Repository inspection failed ({type(exc).__name__}). "
+    f"\n\nGITHUB SOURCE ACCESS STATUS: Repository inspection failed ({type(exc).__name__}). "
     "Do not claim source files were inspected; report the connection failure and required permission."
    )
  primary,backup=ai_provider_pair()
@@ -1485,7 +1485,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   for item in recent:
    lines.append(f"{item['id']}: {item['status']}")
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
-  return {"kind":"result","message":"\\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
+  return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
  status_requested = bool(
   re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
   or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
