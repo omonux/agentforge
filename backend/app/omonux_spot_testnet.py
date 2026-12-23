@@ -177,20 +177,23 @@ async def _market_rules(exchange: str, symbol: str, key: str, secret: str):
 
 
 def _free_balance(exchange: str, account: dict, asset: str) -> Decimal:
-    if exchange == "binance":
-        row = next((x for x in account.get("balances", []) if x.get("asset") == asset), {})
-        return dec(row.get("free", "0"), f"{asset} free balance")
-    accounts = account.get("list", [])
-    for wallet in accounts:
-        for coin in wallet.get("coin", []):
-            if coin.get("coin") == asset:
-                # Bybit Unified wallet's availableToWithdraw is the conservative
-                # field exposed by this endpoint; reject if absent, never guess.
-                raw = coin.get("availableToWithdraw")
-                if raw in (None, ""):
-                    raise HTTPException(409, f"Bybit did not return an available {asset} balance for a safe preview.")
-                return dec(raw, f"{asset} available balance")
-    return Decimal("0")
+    if exchange != "binance":
+        raise HTTPException(500, "Bybit Spot availability must be checked with the exchange's Spot borrow-check endpoint.")
+    row = next((x for x in account.get("balances", []) if x.get("asset") == asset), {})
+    return dec(row.get("free", "0"), f"{asset} free balance")
+
+
+async def _bybit_spot_available(key: str, secret: str, symbol: str, side: str) -> Decimal:
+    # Bybit explicitly distinguishes actual Spot balance from borrowable margin
+    # quantity. Use spotMaxTradeAmount/spotMaxTradeQty, never the deprecated
+    # availableToWithdraw field or margin-inclusive maxTrade* fields.
+    result = await _bybit("GET", "/v5/order/spot-borrow-check", key, secret,
+                          {"category": "spot", "symbol": symbol,
+                           "side": "Buy" if side == "BUY" else "Sell"})
+    field = "spotMaxTradeAmount" if side == "BUY" else "spotMaxTradeQty"
+    if result.get(field) in (None, ""):
+        raise HTTPException(409, f"Bybit did not return actual non-borrowed Spot availability ({field}).")
+    return dec(result[field], f"Bybit Spot available {'quote' if side == 'BUY' else 'base'} amount")
 
 
 class Preview(BaseModel):
@@ -244,8 +247,10 @@ async def preview(request: Preview):
         raise HTTPException(400, f"Order is below the exchange minimum notional of {rules['min_notional']} USDT.")
     base, quote = symbol[:-4], "USDT"
     needed_asset, needed = (quote, notional) if side == "BUY" else (base, qty)
-    if _free_balance(exchange, account, needed_asset) < needed:
-        raise HTTPException(400, f"Insufficient available {needed_asset} testnet balance.")
+    available = (_free_balance(exchange, account, needed_asset) if exchange == "binance"
+                 else await _bybit_spot_available(key, secret, symbol, side))
+    if available < needed:
+        raise HTTPException(400, f"Insufficient available non-borrowed {needed_asset} testnet balance.")
     preview_id, client_id = str(uuid.uuid4()), "omx-" + uuid.uuid4().hex[:24]
     expires = int(time.time()) + TTL
     confirmation = f"CONFIRM {exchange.upper()} TESTNET {side} {symbol}"
@@ -288,6 +293,13 @@ async def confirm(request: Confirm):
     try:
         key, secret = _credentials(exchange)
         account = await _account(exchange, key, secret)
+        base, quote = row["symbol"][:-4], "USDT"
+        needed_asset = quote if row["side"] == "BUY" else base
+        needed = dec(row["notional_usdt"], "order notional") if row["side"] == "BUY" else dec(row["quantity"], "quantity")
+        available = (_free_balance(exchange, account, needed_asset) if exchange == "binance"
+                     else await _bybit_spot_available(key, secret, row["symbol"], row["side"]))
+        if available < needed:
+            raise HTTPException(400, f"Insufficient available non-borrowed {needed_asset} testnet balance at confirmation.")
         # Refresh the order book and reject if price moved more than the guard.
         rules = await _market_rules(exchange, row["symbol"], key, secret)
         reference = dec(row["reference_price"], "preview reference")
