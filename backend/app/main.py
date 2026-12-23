@@ -1468,6 +1468,9 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  """Authenticated, allowlisted workspace commands. Never execute live exchange orders."""
  import re
  q=req.message.lower().strip()
+ # Exchange Testnet requests take precedence over generic orchestration and paper-trading intents.
+ if re.search(r"\b(binance|bybit|okx)\b",q) and re.search(r"\b(testnet|spot test|exchange test)\b",q):
+  return await run_workspace_agent(req.message)
  # Creation intent takes precedence over progress keywords contained in a
  # task's requested reporting (for example, "report each task's status").
  if is_orchestration_request(req.message):
@@ -1488,12 +1491,14 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
   return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
  status_requested = bool(
-  re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
-  or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
-  or q in ("status","health","overview","workspace status","agentforge status")
+  len(q) <= 100 and (
+   re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
+   or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
+   or q in ("status","health","overview","workspace status","agentforge status")
+  )
  )
  if status_requested:
-  return {"kind":"result","message":"AgentForge workspace is available. I can inspect paper-trading status and portfolio, start/stop the paper engine with your confirmation, run one paper cycle with confirmation, and help navigate rooms. Publishing, payments, secrets and live orders are not enabled through this assistant.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
+  return {"kind":"result","message":"The AgentForge workspace is available. I can retrieve its current operational status.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
  # Explicit current/website research must enter the live source pipeline.
  if is_web_research_request(req.message):
   return await run_web_research(req.message)
@@ -1520,12 +1525,14 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   recent=events[:3] if isinstance(events,list) else []
   return {"kind":"result","message":"Omonux Trading is "+("running" if status["running"] else "stopped")+". Mode: paper only. The 12-agent council evaluates qualifying signals from up to 50 scanned markets. The engine does not guarantee trades or profits.","data":{"settings":status["settings"],"running":status["running"],"portfolio":portfolio,"recent_events":recent}}
  status_requested = bool(
-  re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
-  or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
-  or q in ("status","health","overview","workspace status","agentforge status")
+  len(q) <= 100 and (
+   re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
+   or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)
+   or q in ("status","health","overview","workspace status","agentforge status")
+  )
  )
  if status_requested:
-  return {"kind":"result","message":"AgentForge workspace is available. I can inspect paper-trading status and portfolio, start/stop the paper engine with your confirmation, run one paper cycle with confirmation, and help navigate rooms. Publishing, payments, secrets and live orders are not enabled through this assistant.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
+  return {"kind":"result","message":"The AgentForge workspace is available. I can retrieve its current operational status.","data":{"tasks":len(tasks()),"agents":list(AGENTS.keys())}}
  return await run_workspace_agent(req.message)
 
 

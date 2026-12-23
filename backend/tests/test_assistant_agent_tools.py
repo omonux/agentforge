@@ -67,3 +67,29 @@ def test_assistant_will_not_invent_crm_contact_name(tmp_path, monkeypatch):
         assert response.status_code == 200
         assert "include the lead’s name" in response.json()["message"]
         assert client.get("/api/v1/crm/leads").json() == []
+
+
+
+def test_long_operator_execution_prompt_is_not_misclassified_as_workspace_status(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-long-operator-prompt.db")
+    called = {"value": False}
+
+    async def route_specific_request(message):
+        called["value"] = True
+        return {"kind": "result", "message": "Routed to the specific execution handler."}
+
+    monkeypatch.setattr(main, "run_workspace_agent", route_specific_request)
+    prompt = (
+        "OMONUX BINANCE SPOT TESTNET EXECUTION TEST. Inspect the exchange connection, "
+        "review account readiness, verify the trading safety controls, prepare the requested "
+        "testnet workflow, and report every task's current status with evidence. "
+        "Do not use paper trading as a substitute for this explicit testnet request."
+    )
+    assert len(prompt) > 100
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={"message": prompt})
+        assert response.status_code == 200
+        assert called["value"] is True
+        assert response.json()["message"] == "Routed to the specific execution handler."
+        assert response.json()["message"] == "Routed to the specific execution handler."
