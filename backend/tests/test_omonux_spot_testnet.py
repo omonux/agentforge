@@ -77,7 +77,7 @@ def test_binance_preview_and_confirm_use_testnet_limit_ioc(monkeypatch, tmp_path
 def test_bybit_preview_and_confirm_use_spot_without_leverage(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path, "bybit")
     result = asyncio.run(spot.preview(spot.Preview(
-        exchange="bybit", symbol="BTCUSDT", side="SELL", quantity=Decimal("0.0001")
+        exchange="bybit", symbol="BTCUSDT", side="SELL", quantity=Decimal("0.00011")
     )))
     assert result["exchange"] == "Bybit Spot Testnet"
     sent = {}
