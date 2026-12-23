@@ -92,4 +92,4 @@ def test_long_operator_execution_prompt_is_not_misclassified_as_workspace_status
         assert response.status_code == 200
         assert called["value"] is True
         assert response.json()["message"] == "Routed to the specific execution handler."
-        assert "AgentForge workspace is available" not in response.json()["message"]
+        assert response.json()["message"] == "Routed to the specific execution handler."
