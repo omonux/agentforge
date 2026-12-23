@@ -95,13 +95,26 @@ def test_long_operator_execution_prompt_is_not_misclassified_as_workspace_status
         assert response.json()["message"] == "Routed to the specific execution handler."
 
 
-def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "DB", tmp_path / "assistant-testnet-routing.db")
+def test_testnet_operator_uses_internal_diagnostic_when_connection_is_ready(tmp_path, monkeypatch):
+    from app import omonux_spot_testnet as spot
+
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-testnet-routing-ready.db")
 
     async def forbidden_web_research(*args, **kwargs):
         raise AssertionError("Spot Testnet execution must not invoke web research")
 
+    async def ready_diagnostic(exchange, symbol):
+        return {
+            "exchange": exchange,
+            "symbol": symbol,
+            "authenticated": True,
+            "spot_trading_permitted": True,
+            "emergency_stop": {"active": True},
+            "order_submitted": False,
+        }
+
     monkeypatch.setattr(main, "run_web_research", forbidden_web_research)
+    monkeypatch.setattr(spot, "operator_diagnostic", ready_diagnostic)
     with TestClient(main.app) as client:
         login(client, monkeypatch)
         response = client.post("/api/v1/assistant/command", json={
@@ -109,9 +122,12 @@ def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monk
         })
         assert response.status_code == 200
         body = response.json()
-        assert body["data"]["next_step"] == "verify_testnet_connection_and_market"
+        assert body["data"]["next_step"] == "request_side_and_quantity"
+        assert body["data"]["testnet"]["authenticated"] is True
+        assert body["data"]["testnet"]["spot_trading_permitted"] is True
+        assert body["data"]["testnet"]["emergency_stop"]["active"] is True
         assert body["data"]["order_submitted"] is False
-        assert "No web research was used" in body["message"]
+        assert "No web research was used" not in body["message"]
 
 
 def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monkeypatch):

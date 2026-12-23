@@ -442,3 +442,61 @@ def test_provider_error_detail_is_safe_for_task_history():
     assert "private-value" not in safe
     assert "private-token" not in safe
     assert "[redacted]" in safe
+
+
+
+def test_recover_interrupted_tasks_without_leaving_ghost_running_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "interrupted-task-recovery.db")
+    with main.db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO tasks(id,agent,title,prompt,status,created) VALUES(?,?,?,?,?,?)",
+            ("standalone", "research", "Interrupted request", "Research this", "running", "before-restart"),
+        )
+        conn.execute(
+            "INSERT INTO tasks(id,agent,title,prompt,status,created) VALUES(?,?,?,?,?,?)",
+            ("linked", "backend", "Interrupted specialist", "Fix this", "running", "before-restart"),
+        )
+        conn.execute(
+            "INSERT INTO tasks(id,agent,title,prompt,status,created) VALUES(?,?,?,?,?,?)",
+            ("waiting", "qa", "Queued request", "Check this", "queued", "before-restart"),
+        )
+        conn.execute(
+            "CREATE TABLE orchestrations(id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL, "
+            "status TEXT NOT NULL, error TEXT, created TEXT NOT NULL, updated TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO orchestrations(id,title,objective,status,created,updated) "
+            "VALUES('orchestration-1','Recovery test','Test restart recovery','running','before','before')"
+        )
+        conn.execute(
+            "CREATE TABLE orchestration_task_links(orchestration_id TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE, "
+            "agent TEXT NOT NULL, dependencies TEXT NOT NULL, sequence INTEGER NOT NULL, "
+            "PRIMARY KEY(orchestration_id, task_id))"
+        )
+        conn.execute(
+            "INSERT INTO orchestration_task_links VALUES('orchestration-1','linked','backend','[]',0)"
+        )
+
+    agent_orchestrator.recover_interrupted_orchestrations(main.db, lambda: "restart-stamp")
+
+    with main.db() as conn:
+        standalone = conn.execute(
+            "SELECT status,error,finished_at FROM tasks WHERE id='standalone'"
+        ).fetchone()
+        linked = conn.execute("SELECT status FROM tasks WHERE id='linked'").fetchone()
+        waiting = conn.execute("SELECT status FROM tasks WHERE id='waiting'").fetchone()
+        orchestration = conn.execute(
+            "SELECT status,updated FROM orchestrations WHERE id='orchestration-1'"
+        ).fetchone()
+
+    assert standalone["status"] == "failed"
+    assert "interrupted by a service restart" in standalone["error"]
+    assert standalone["finished_at"] == "restart-stamp"
+    assert linked["status"] == "queued"
+    assert waiting["status"] == "queued"
+    assert orchestration["status"] == "queued"
+    assert orchestration["updated"] == "restart-stamp"
