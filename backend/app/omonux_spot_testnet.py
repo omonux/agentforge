@@ -222,6 +222,40 @@ def _day_start():
     return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
 
 
+async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT") -> dict:
+    """Read-only Testnet readiness check for the central Operator; never creates an order."""
+    ensure_tables()
+    exchange = exchange.lower()
+    symbol = symbol.upper()
+    if exchange not in ("binance", "bybit"):
+        raise HTTPException(400, "Choose Binance or Bybit Spot Testnet.")
+    key, secret = _credentials(exchange)
+    account = await _account(exchange, key, secret)
+    rules = await _market_rules(exchange, symbol, key, secret)
+    with db() as conn:
+        safety = conn.execute("SELECT emergency_stopped,reason,updated FROM trading_safety_state WHERE id=1").fetchone()
+    stopped = bool(safety["emergency_stopped"]) if safety else True
+    balances = {}
+    if exchange == "binance":
+        for item in account.get("balances", []):
+            if item.get("asset") in ("USDT", "BTC"):
+                balances[item["asset"]] = {"free": item.get("free", "0"), "locked": item.get("locked", "0")}
+    return {
+        "exchange": exchange,
+        "environment": "TESTNET",
+        "authenticated": True,
+        "spot_trading_permitted": True,
+        "withdrawals_disabled": exchange == "binance" or "Withdraw" not in (account.get("permissions") or {}).get("Wallet", []),
+        "symbol": symbol,
+        "market_data": {"bid": str(rules["bid"]), "ask": str(rules["ask"]), "mid": str(rules["price"])},
+        "balances": balances,
+        "emergency_stop": {"active": stopped, "reason": safety["reason"] if safety else "Safety state unavailable"},
+        "order_submission_allowed": not stopped,
+        "order_submitted": False,
+        "note": "Read-only Testnet diagnostic. No order was created or submitted.",
+    }
+
+
 @router.get("/status")
 def status():
     ensure_tables()
