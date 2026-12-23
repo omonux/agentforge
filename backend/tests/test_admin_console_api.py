@@ -28,7 +28,7 @@ def test_admin_routes_require_owner_session(tmp_path, monkeypatch):
         assert response.status_code == 200
         data = response.json()
         assert data["authority"] == "authenticated_owner_session"
-        assert data["mode"] == "read_only_foundation"
+        assert data["mode"] == "owner_admin_with_audited_record_updates"
         assert data["capabilities"]["secret_readback"] is False
         assert data["capabilities"]["live_financial_execution"] is False
         assert client.get("/api/v1/admin/audit").status_code == 200
