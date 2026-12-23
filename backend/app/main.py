@@ -557,7 +557,18 @@ async def create_task(t:Task):
    row=dict(c.execute("SELECT * FROM tasks WHERE id=?",(tid,)).fetchone())
   return row
  with db() as c: c.execute("INSERT INTO tasks(id,agent,title,prompt,status,result,error,created) VALUES(?,?,?,?,?,?,?,?)",(tid,t.agent,t.title,t.prompt,"running",None,None,created))
- try: result=await ask(t.agent,t.prompt)
+ try:
+  # Operator task cards and assistant commands must share the same deterministic
+  # Testnet execution path. Never send exchange Testnet requests to an LLM or
+  # live-web research, regardless of which specialist agent the UI selected.
+  if re.search(r"\b(binance|bybit)\b", t.prompt, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", t.prompt, re.I):
+   operator_result = await run_workspace_agent(t.prompt)
+   result = operator_result.get("message", "Spot Testnet diagnostic returned no message.")
+   diagnostic_data = operator_result.get("data")
+   if diagnostic_data is not None:
+    result += "\n\nVerified diagnostic data:\n" + json.dumps(diagnostic_data, ensure_ascii=False, default=str)
+  else:
+   result=await ask(t.agent,t.prompt)
  except HTTPException as e:
   with db() as c: c.execute("UPDATE tasks SET status=?,error=? WHERE id=?",("failed",str(e.detail),tid))
   raise

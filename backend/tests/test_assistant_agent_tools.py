@@ -131,3 +131,51 @@ def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monk
         assert body["data"]["next_step"] == "repair_testnet_connection"
         assert body["data"]["order_submitted"] is False
         assert "No order was placed" in body["message"]
+
+
+def test_operator_task_routes_testnet_to_internal_diagnostic(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "operator-task-testnet.db")
+    called = {"prompt": None}
+
+    async def internal_testnet_handler(prompt):
+        called["prompt"] = prompt
+        return {
+            "kind": "result",
+            "message": "Spot Testnet diagnostic completed. No order was placed.",
+            "data": {
+                "testnet": {
+                    "exchange": "binance",
+                    "environment": "TESTNET",
+                    "authenticated": True,
+                    "spot_trading_permitted": True,
+                    "withdrawals_disabled": True,
+                    "market_data": {"bid": "90000", "ask": "90001"},
+                    "balances": {"USDT": {"free": "100"}, "BTC": {"free": "0.01"}},
+                    "emergency_stop": {"active": True},
+                    "order_submitted": False,
+                }
+            },
+        }
+
+    async def forbidden_ai(*args, **kwargs):
+        raise AssertionError("Testnet Operator tasks must not call the AI specialist")
+
+    monkeypatch.setattr(main, "run_workspace_agent", internal_testnet_handler)
+    monkeypatch.setattr(main, "ask", forbidden_ai)
+
+    prompt = "Run a Binance Spot Testnet diagnostic and report actual account readiness."
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/tasks", json={
+            "agent": "sales",
+            "title": "Binance Spot Testnet diagnostic",
+            "prompt": prompt,
+        })
+
+    assert response.status_code == 200
+    task = response.json()
+    assert task["status"] == "completed"
+    assert called["prompt"] == prompt
+    assert "authenticated" in task["result"]
+    assert "withdrawals_disabled" in task["result"]
+    assert '"order_submitted": false' in task["result"]
