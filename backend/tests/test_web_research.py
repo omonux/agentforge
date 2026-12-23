@@ -768,4 +768,5 @@ def test_operator_ask_returns_readable_message_when_research_fails(monkeypatch):
     monkeypatch.setattr(main, "run_web_research", failed_run)
     monkeypatch.setattr(main, "requires_live_web", lambda *args: True)
     result = asyncio.run(main.ask("research", "Find current AI security news"))
-    assert result == "Research sources could not be verified."
+    assert "Live-source status: unavailable" in result
+    assert "no live facts or citations have been verified" in result
