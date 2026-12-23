@@ -228,3 +228,68 @@ def test_concurrent_orchestration_dispatch_claims_work_once(tmp_path, monkeypatc
     assert len(calls) == 5
     assert set(calls) == {"research", "sales", "content", "support", "automation"}
     assert all(task["status"] == "completed" for task in final["tasks"])
+
+
+
+def test_transient_provider_failure_retries_with_bounded_attempts(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-retry.db")
+    with main.db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT)"
+        )
+
+    calls = []
+
+    async def flaky_ask(agent, prompt):
+        calls.append(agent)
+        if len(calls) < 3:
+            raise TimeoutError("temporary provider timeout")
+        return "Recovered successfully."
+
+    orchestration = agent_orchestrator.create_orchestration(
+        "Retry a temporary provider failure safely.",
+        main.db,
+        main.stamp,
+        ["research", "sales"],
+    )
+    result = asyncio.run(agent_orchestrator.process_orchestration(
+        orchestration["id"], main.db, flaky_ask, main.stamp
+    ))
+    research = next(task for task in result["tasks"] if task["agent"] == "research")
+    assert research["status"] == "completed"
+    assert research["attempt_count"] == 3
+    assert research["max_attempts"] == 3
+    assert research["result"] == "Recovered successfully."
+    assert research["finished_at"]
+    assert calls.count("research") == 3
+
+
+def test_permanent_provider_error_is_not_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-no-retry.db")
+    with main.db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT)"
+        )
+
+    calls = []
+
+    async def invalid_request(agent, prompt):
+        calls.append(agent)
+        raise ValueError("invalid specialist input")
+
+    orchestration = agent_orchestrator.create_orchestration(
+        "Do not retry permanent invalid input.",
+        main.db,
+        main.stamp,
+        ["research", "sales"],
+    )
+    result = asyncio.run(agent_orchestrator.process_orchestration(
+        orchestration["id"], main.db, invalid_request, main.stamp
+    ))
+    research = next(task for task in result["tasks"] if task["agent"] == "research")
+    assert research["status"] == "failed"
+    assert research["attempt_count"] == 1
+    assert "after 1 attempt" in research["error"]
+    assert calls == ["research"]

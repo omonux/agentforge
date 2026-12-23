@@ -97,6 +97,16 @@ def ensure_orchestration_tables(db) -> None:
             "agent TEXT NOT NULL, dependencies TEXT NOT NULL, sequence INTEGER NOT NULL, "
             "PRIMARY KEY(orchestration_id, task_id))"
         )
+        # Additive task execution metadata; safe for existing SQLite and Neon DBs.
+        task_columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
+        for name, definition in (
+            ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("max_attempts", "INTEGER NOT NULL DEFAULT 3"),
+            ("started_at", "TEXT"),
+            ("finished_at", "TEXT"),
+        ):
+            if name not in task_columns:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
 
 
 def recover_interrupted_orchestrations(db, stamp) -> None:
@@ -105,7 +115,8 @@ def recover_interrupted_orchestrations(db, stamp) -> None:
     now = stamp()
     with db() as conn:
         conn.execute(
-            "UPDATE tasks SET status='queued', result=NULL, error=NULL "
+            "UPDATE tasks SET status='queued', result=NULL, error=NULL, "
+            "attempt_count=CASE WHEN attempt_count>0 THEN attempt_count-1 ELSE 0 END "
             "WHERE status='running' AND id IN "
             "(SELECT task_id FROM orchestration_task_links)"
         )
@@ -171,7 +182,8 @@ def get_orchestration(orchestration_id: str, db):
             return None
         orchestration = dict(row)
         rows = conn.execute(
-            "SELECT l.agent,l.dependencies,l.sequence,t.id,t.title,t.prompt,t.status,t.result,t.error,t.created "
+            "SELECT l.agent,l.dependencies,l.sequence,t.id,t.title,t.prompt,t.status,t.result,t.error,t.created,"
+            "t.attempt_count,t.max_attempts,t.started_at,t.finished_at "
             "FROM orchestration_task_links l JOIN tasks t ON t.id=l.task_id "
             "WHERE l.orchestration_id=? ORDER BY l.sequence",
             (orchestration_id,),
@@ -198,41 +210,76 @@ def list_orchestrations(db, limit: int = 20):
     return [get_orchestration(row["id"], db) for row in rows]
 
 
+def _is_retryable_error(exc: Exception) -> bool:
+    """Retry only failures that may clear without changing the request."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError)):
+        return True
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status_code is None and response is not None:
+        status_code = getattr(response, "status_code", None)
+    if status_code is not None:
+        try:
+            code = int(status_code)
+            return code == 429 or 500 <= code <= 599
+        except (TypeError, ValueError):
+            return False
+    return type(exc).__name__ in {
+        "ConnectError", "ConnectTimeout", "ReadTimeout",
+        "WriteTimeout", "PoolTimeout", "RemoteProtocolError",
+    }
+
+
 async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, stamp):
     task_id = task["id"]
-    with db() as conn:
-        conn.execute("UPDATE tasks SET status='running',error=NULL WHERE id=?", (task_id,))
-
+    max_attempts = max(1, min(int(task.get("max_attempts") or 3), 5))
     prompt = task["prompt"]
     if dependency_results:
-        context = "\n\nVerified internal outputs from prerequisite specialists (use as context; "
-        context += "preserve uncertainty and do not treat estimates as sourced facts):\n"
+        context = "\\n\\nVerified internal outputs from prerequisite specialists (use as context; "
+        context += "preserve uncertainty and do not treat estimates as sourced facts):\\n"
         for agent, result in dependency_results.items():
-            context += f"\n--- {agent.title()} output ---\n{result[:2200]}\n"
+            context += f"\\n--- {agent.title()} output ---\\n{result[:2200]}\\n"
         prompt = (prompt + context)[:12000]
 
-    try:
-        result = await ask(task["agent"], prompt)
-        if not isinstance(result, str):
-            result = str(result)
+    for attempt in range(1, max_attempts + 1):
         with db() as conn:
             conn.execute(
-                "UPDATE tasks SET status='completed',result=?,error=NULL WHERE id=?",
-                (result[:30000], task_id),
+                "UPDATE tasks SET status='running',attempt_count=?,error=NULL,started_at=?,finished_at=NULL WHERE id=?",
+                (attempt, stamp(), task_id),
             )
-        return "completed"
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        # Do not persist provider exception text: it can contain sensitive request data.
-        error = f"Specialist execution failed ({type(exc).__name__}). Retry after checking AI provider configuration."
-        logger.error("Orchestration specialist failed: orchestration_task_id=%s agent=%s error_type=%s",
-                     task_id, task.get("agent"), type(exc).__name__)
-        with db() as conn:
-            conn.execute(
-                "UPDATE tasks SET status='failed',error=? WHERE id=?", (error, task_id)
+        try:
+            result = await ask(task["agent"], prompt)
+            if not isinstance(result, str):
+                result = str(result)
+            with db() as conn:
+                conn.execute(
+                    "UPDATE tasks SET status='completed',result=?,error=NULL,finished_at=? WHERE id=?",
+                    (result[:30000], stamp(), task_id),
+                )
+            return "completed"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            retryable = _is_retryable_error(exc) and attempt < max_attempts
+            logger.warning(
+                "Orchestration specialist attempt failed: task_id=%s agent=%s attempt=%s retryable=%s error_type=%s",
+                task_id, task.get("agent"), attempt, retryable, type(exc).__name__,
             )
-        return "failed"
+            if retryable:
+                # Bounded exponential backoff prevents hammering a provider during outages.
+                await asyncio.sleep(min(2 ** (attempt - 1), 8))
+                continue
+            error = (
+                f"Specialist execution failed after {attempt} attempt(s) "
+                f"({type(exc).__name__}). Check AI provider configuration and retry."
+            )
+            with db() as conn:
+                conn.execute(
+                    "UPDATE tasks SET status='failed',error=?,finished_at=? WHERE id=?",
+                    (error, stamp(), task_id),
+                )
+            return "failed"
+    return "failed"
 
 
 async def process_orchestration(orchestration_id: str, db, ask, stamp):

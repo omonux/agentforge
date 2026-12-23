@@ -527,10 +527,10 @@ async def create_task(t:Task):
  tid=str(uuid.uuid4()); created=stamp()
  if is_brand_identity_question(t.prompt):
   with db() as c:
-   c.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)",(tid,t.agent,t.title,t.prompt,"completed",BRAND_IDENTITY_ANSWER,None,created))
+   c.execute("INSERT INTO tasks(id,agent,title,prompt,status,result,error,created) VALUES(?,?,?,?,?,?,?,?)",(tid,t.agent,t.title,t.prompt,"completed",BRAND_IDENTITY_ANSWER,None,created))
    row=dict(c.execute("SELECT * FROM tasks WHERE id=?",(tid,)).fetchone())
   return row
- with db() as c: c.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)",(tid,t.agent,t.title,t.prompt,"running",None,None,created))
+ with db() as c: c.execute("INSERT INTO tasks(id,agent,title,prompt,status,result,error,created) VALUES(?,?,?,?,?,?,?,?)",(tid,t.agent,t.title,t.prompt,"running",None,None,created))
  try: result=await ask(t.agent,t.prompt)
  except HTTPException as e:
   with db() as c: c.execute("UPDATE tasks SET status=?,error=? WHERE id=?",("failed",str(e.detail),tid))
