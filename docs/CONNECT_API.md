@@ -18,6 +18,8 @@ Set the generated value as `SECRET_ENCRYPTION_KEY` in local `backend/.env` or th
 
 | Service | Values to prepare | What the connection test does |
 |---|---|---|
+| GitHub Repository Access | Fine-grained token restricted to `omonux/agentforge`, with **Contents: read-only** and Metadata: read-only; repository defaults to `omonux/agentforge` | Verifies repository metadata and source-tree access. Engineering specialists receive bounded read-only source excerpts; no push, merge or repository write access. |
+|---|---|---|
 | AI Agent Provider | API key, base URL, model | Makes a minimal chat-completions request |
 | Image AI Studio | Image API key, base URL, image model | Checks provider authentication without generating an image |
 | AI Video Generation | Replicate API token, compatible `owner/model` slug | Checks Replicate account authentication |
