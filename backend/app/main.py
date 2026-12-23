@@ -1301,7 +1301,7 @@ async def run_workspace_agent(user_message: str) -> dict:
  """Execute validated, allowlisted AgentForge actions and return only verified results."""
  # Exchange Testnet execution is an internal AgentForge workflow, never a web-research task.
  import re
- testnet_match = re.search(r"\\b(binance|bybit)\\b", user_message, re.I) and re.search(r"\\b(testnet|spot test|exchange test)\\b", user_message, re.I)
+ testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
  if testnet_match:
   from .omonux_spot_testnet import status as spot_testnet_status
   snapshot = spot_testnet_status()
