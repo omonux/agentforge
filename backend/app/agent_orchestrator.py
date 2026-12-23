@@ -217,10 +217,32 @@ def list_orchestrations(db, limit: int = 20):
     return [get_orchestration(row["id"], db) for row in rows]
 
 
+def _safe_exception_detail(exc: Exception) -> str | None:
+    """Return a bounded, credential-redacted HTTP detail suitable for task history."""
+    detail = getattr(exc, "detail", None)
+    if not isinstance(detail, str):
+        return None
+    detail = re.sub(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", detail)
+    detail = re.sub(
+        r"(?i)(api[_ -]?key|secret|token)(\\s*[:=]\\s*)[^\\s,;]+",
+        r"\\1\\2[redacted]",
+        detail,
+    )
+    return detail[:500]
+
+
 def _is_retryable_error(exc: Exception) -> bool:
-    """Retry only failures that may clear without changing the request."""
+    """Retry transient failures, not provider configuration or authorization errors."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError)):
         return True
+    detail = (_safe_exception_detail(exc) or "").lower()
+    permanent_provider_errors = (
+        "rejected the api key", "denied access", "model or endpoint was not found",
+        "quota or billing limit is exhausted", "not configured",
+        "provider rejected the request",
+    )
+    if any(marker in detail for marker in permanent_provider_errors):
+        return False
     status_code = getattr(exc, "status_code", None)
     response = getattr(exc, "response", None)
     if status_code is None and response is not None:
@@ -276,10 +298,15 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
                 # Bounded exponential backoff prevents hammering a provider during outages.
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
                 continue
-            error = (
-                f"Specialist execution failed after {attempt} attempt(s) "
-                f"({type(exc).__name__}). Check AI provider configuration and retry."
-            )
+            detail = _safe_exception_detail(exc)
+            status_code = getattr(exc, "status_code", None)
+            if detail:
+                error = f"Specialist provider error (HTTP {status_code or 'unknown'}): {detail}"
+            else:
+                error = (
+                    f"Specialist execution failed after {attempt} attempt(s) "
+                    f"({type(exc).__name__}). Check AI provider configuration and retry."
+                )
             with db() as conn:
                 conn.execute(
                     "UPDATE tasks SET status='failed',error=?,finished_at=? WHERE id=?",
