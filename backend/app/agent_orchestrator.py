@@ -48,7 +48,7 @@ def _profile_for_objective(message: str, configured: set[str]):
         "backend", "frontend", "api", "database", "neon", "render",
         "deploy", "deployment", "security", "authentication", "authorization",
         "repository", "github", "ui", "interface", "scroll", "performance",
-        "architecture", "test", "ci/cd", "production", "operator", "agentforge",
+        "architecture", "ci/cd", "production",
         "improve the platform", "build the platform", "self-improv"
     )
     business_terms = ("marketing", "sales campaign", "leads", "customer acquisition",
