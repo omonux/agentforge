@@ -195,3 +195,90 @@ def test_operator_task_routes_testnet_to_internal_diagnostic(tmp_path, monkeypat
     assert "authenticated" in task["result"]
     assert "withdrawals_disabled" in task["result"]
     assert '"order_submitted": false' in task["result"]
+
+
+
+def test_operator_executes_bounded_multi_step_allowlisted_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-sequence.db")
+
+    async def planned(_message):
+        return {
+            "tool": "execute_sequence",
+            "message": "I will inspect the workspace and then list recent tasks.",
+            "args": {
+                "steps": [
+                    {"tool": "workspace_status", "args": {}},
+                    {"tool": "list_tasks", "args": {}},
+                ]
+            },
+        }
+
+    monkeypatch.setattr(main, "_plan_workspace_action", planned)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={
+            "message": "Carry out two checks: inspect workspace counts, then list the recent saved tasks."
+        })
+        assert response.status_code == 200
+        body = response.json()
+        assert body["data"]["sequence"]["status"] == "completed"
+        assert body["data"]["sequence"]["steps_requested"] == 2
+        assert body["data"]["sequence"]["steps_completed"] == 2
+        assert [item["tool"] for item in body["data"]["sequence"]["results"]] == [
+            "workspace_status", "list_tasks"
+        ]
+        assert "completed 2 of 2" in body["message"].lower()
+
+
+def test_operator_rejects_unapproved_sequence_step_before_any_execution(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-sequence-reject.db")
+    called = {"value": False}
+
+    async def planned(_message):
+        return {
+            "tool": "execute_sequence",
+            "message": "",
+            "args": {
+                "steps": [
+                    {"tool": "list_tasks", "args": {}},
+                    {"tool": "run_shell_command", "args": {"command": "whoami"}},
+                ]
+            },
+        }
+
+    async def forbidden_list_tasks(_message, _forced_plan=None):
+        called["value"] = True
+        raise AssertionError("No sequence step should execute until the whole plan validates.")
+
+    monkeypatch.setattr(main, "_plan_workspace_action", planned)
+    monkeypatch.setattr(main, "run_workspace_agent", forbidden_list_tasks)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={
+            "message": "Carry out two checks and report the results."
+        })
+        assert response.status_code == 200
+        assert response.json()["data"]["sequence"]["status"] == "rejected"
+        assert called["value"] is False
+        assert "Nothing was executed" in response.json()["message"]
+
+
+def test_operator_rejects_oversized_sequence(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-sequence-size.db")
+
+    async def planned(_message):
+        return {
+            "tool": "execute_sequence",
+            "message": "",
+            "args": {"steps": [{"tool": "list_tasks", "args": {}}] * 6},
+        }
+
+    monkeypatch.setattr(main, "_plan_workspace_action", planned)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={
+            "message": "Carry out several checks and report the results."
+        })
+        assert response.status_code == 200
+        assert response.json()["data"]["sequence"]["status"] == "rejected"
+        assert response.json()["data"]["sequence"]["steps_completed"] == 0
