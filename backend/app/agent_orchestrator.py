@@ -235,10 +235,10 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
     max_attempts = max(1, min(int(task.get("max_attempts") or 3), 5))
     prompt = task["prompt"]
     if dependency_results:
-        context = "\\n\\nVerified internal outputs from prerequisite specialists (use as context; "
-        context += "preserve uncertainty and do not treat estimates as sourced facts):\\n"
+        context = "\n\nVerified internal outputs from prerequisite specialists (use as context; "
+        context += "preserve uncertainty and do not treat estimates as sourced facts):\n"
         for agent, result in dependency_results.items():
-            context += f"\\n--- {agent.title()} output ---\\n{result[:2200]}\\n"
+            context += f"\n--- {agent.title()} output ---\n{result[:2200]}\n"
         prompt = (prompt + context)[:12000]
 
     for attempt in range(1, max_attempts + 1):
