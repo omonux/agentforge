@@ -36,7 +36,7 @@ def test_admin_overview_returns_safe_inventory_and_never_secret_values(tmp_path,
     result = admin_console.admin_overview()
     serialized = json.dumps(result)
     assert result["authority"] == "authenticated_owner_session"
-    assert result["mode"] == "read_only_foundation"
+    assert result["mode"] == "owner_admin_with_audited_record_updates"
     assert result["inventory"]["counts"]["tasks"] == 1
     assert result["integrations"] == [
         {"name": "ai_api_key", "configured": True, "secret_value_exposed": False}
