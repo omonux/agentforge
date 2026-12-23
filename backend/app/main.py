@@ -1468,6 +1468,9 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  """Authenticated, allowlisted workspace commands. Never execute live exchange orders."""
  import re
  q=req.message.lower().strip()
+ # Exchange Testnet requests take precedence over generic orchestration and paper-trading intents.
+ if re.search(r"\b(binance|bybit|okx)\b",q) and re.search(r"\b(testnet|spot test|exchange test)\b",q):
+  return await run_workspace_agent(req.message)
  # Creation intent takes precedence over progress keywords contained in a
  # task's requested reporting (for example, "report each task's status").
  if is_orchestration_request(req.message):
@@ -1515,9 +1518,6 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
    return {"kind":"confirmation","action":"run_paper","message":"Run one paper-trading evaluation cycle? This may open a simulated position if approved."}
   result=await auto_trade_run_once()
   return {"kind":"result","message":"Paper-trading evaluation finished. Review the audit events and portfolio for the decision.","data":{"actions":result.get("actions",[])}}
- # Explicit exchange Testnet requests must never fall through to paper trading.
- if re.search(r"\b(binance|bybit|okx)\b",q) and re.search(r"\b(testnet|spot test|exchange test)\b",q):
-  return await run_workspace_agent(req.message)
  if re.search(r"\b(trading|trade|crypto|forex|paper[- ]trading|portfolio|open positions?|closed positions?|council|scanner|profit and loss|pnl|exchange account|btc|eth|eurusd|gbpusd|usdjpy)\b",q):
   status=auto_trade_status()
   portfolio=await auto_paper_portfolio()
