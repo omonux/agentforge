@@ -334,6 +334,39 @@ async def confirm(request: Confirm):
         raise
 
 
+@router.get("/orders/{preview_id}/reconcile")
+async def reconcile_order(preview_id: str):
+    """Read the exchange's order record; never resubmit or alter an order."""
+    ensure_tables()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM spot_testnet_orders WHERE id=?", (preview_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Spot Testnet order record not found.")
+    exchange = row["exchange_name"]
+    key, secret = _credentials(exchange)
+    if exchange == "binance":
+        result = await _binance("GET", "/api/v3/order", key, secret,
+                                {"symbol": row["symbol"], "origClientOrderId": row["client_order_id"]})
+    else:
+        result = await _bybit("GET", "/v5/order/realtime", key, secret,
+                              {"category": "spot", "symbol": row["symbol"],
+                               "orderLinkId": row["client_order_id"]})
+        items = result.get("list", [])
+        if not items:
+            result = await _bybit("GET", "/v5/order/history", key, secret,
+                                  {"category": "spot", "symbol": row["symbol"],
+                                   "orderLinkId": row["client_order_id"]})
+            items = result.get("list", [])
+        result = items[0] if items else {"found": False, "orderLinkId": row["client_order_id"]}
+    with db() as conn:
+        conn.execute("UPDATE spot_testnet_orders SET response=? WHERE id=?",
+                     (json.dumps(result), preview_id))
+    return {"exchange": exchange.title() + " Spot Testnet", "preview_id": preview_id,
+            "client_order_id": row["client_order_id"], "exchange_order": result,
+            "found": bool(result and result.get("found") is not False),
+            "read_only_reconciliation": True}
+
+
 @router.get("/orders")
 def orders(limit: int = 50):
     if limit < 1 or limit > 200:
