@@ -293,3 +293,41 @@ def test_permanent_provider_error_is_not_retried(tmp_path, monkeypatch):
     assert research["attempt_count"] == 1
     assert "after 1 attempt" in research["error"]
     assert calls == ["research"]
+
+
+def test_dependency_context_uses_real_newlines(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-context.db")
+    with main.db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT, "
+            "attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, "
+            "started_at TEXT, finished_at TEXT)"
+        )
+
+    captured = {}
+
+    async def capture_prompt(agent, prompt):
+        captured["prompt"] = prompt
+        return "Downstream result."
+
+    task = {
+        "id": "context-test-task",
+        "agent": "sales",
+        "prompt": "Prepare a sales plan.",
+        "max_attempts": 1,
+    }
+    result = asyncio.run(agent_orchestrator._execute_ready_task(
+        task,
+        {"research": "Verified research result."},
+        main.db,
+        capture_prompt,
+        main.stamp,
+    ))
+
+    assert result == "completed"
+    prompt = captured["prompt"]
+    assert "\\n\\nVerified internal outputs" not in prompt
+    assert "\\n" not in prompt
+    assert "\n\nVerified internal outputs" in prompt
+    assert "\n--- Research output ---\nVerified research result.\n" in prompt
