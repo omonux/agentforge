@@ -14,50 +14,59 @@ import uuid
 logger = logging.getLogger(__name__)
 
 
-AGENT_ORDER = ("research", "sales", "content", "support", "automation")
+# Business and engineering profiles are selected from the user's objective.
+BUSINESS_AGENTS = ("research", "sales", "content", "support", "automation")
+ENGINEERING_AGENTS = ("backend", "frontend", "security", "database", "qa")
 
+AGENT_ORDER = BUSINESS_AGENTS
 AGENT_WORK = {
-    "research": (
-        "Research the Nigerian and international AI automation/SaaS markets. "
-        "Compare competitors, target segments, customer demand, positioning and pricing. "
-        "Use AgentForge's live web research capability to search current public sources, read accessible pages, "
-        "and cite the retrieved source URLs in the deliverable. Prefer official company, regulator and primary sources. "
-        "Distinguish sourced facts from estimates and assumptions. If providers or websites fail, report the limitation; "
-        "never invent live research or citations."
-    ),
-    "sales": (
-        "Build a practical B2B customer acquisition and sales strategy for AgentForge. "
-        "Define ideal customer profiles, pain points, positioning, lead qualification, "
-        "outreach sequence, demo approach, objections and measurable funnel KPIs. Use the "
-        "Research agent's verified findings where supplied; label assumptions."
-    ),
-    "content": (
-        "Prepare a 30-day AgentForge marketing content calendar for business buyers. "
-        "Include platform, content format, topic, hook, key message and call to action for "
-        "each day. Include TikTok, YouTube, LinkedIn and Instagram. Keep everything as "
-        "unpublished drafts and align it with the research and sales positioning."
-    ),
-    "support": (
-        "Design a customer support and onboarding system for business SaaS customers. "
-        "Cover onboarding stages, first-run checklist, help categories, response standards, "
-        "escalation rules, customer feedback and retention signals. Do not invent existing "
-        "policies or claim integrations are connected."
-    ),
-    "automation": (
-        "Design internal workflows that connect Research, Sales, Content and Support. "
-        "Specify triggers, inputs, outputs, dependencies, failure/retry handling, audit logs "
-        "and human approval gates. Use only capabilities currently evidenced in the supplied "
-        "context; label integrations that still need to be built. Do not run external actions."
-    ),
+    "research": "Research the requested subject using live public sources where needed. Cite sources and separate facts from assumptions.",
+    "sales": "Develop a practical customer acquisition and sales strategy. Do not invent leads or claim outreach was sent.",
+    "content": "Prepare original, audience-aware content drafts. Never claim content was published.",
+    "support": "Diagnose the stated customer issue using verified information. Do not invent account or policy facts.",
+    "automation": "Design reliable workflows with triggers, dependencies, retries, audit logs and human approval gates. Do not execute external actions.",
+    "backend": "Inspect and improve backend architecture, API contracts, validation, error handling, async execution and service reliability. Propose or implement testable code changes in the repository.",
+    "frontend": "Inspect and improve the frontend UI, navigation, scrolling, responsive behavior, accessibility and API integration. Propose or implement testable code changes in the repository.",
+    "security": "Review authentication, authorization, input validation, secrets handling, API exposure, dependency risks and audit logging. Prioritize actionable defensive fixes; never expose secrets.",
+    "database": "Review database schema, migrations, Neon/Postgres compatibility, transactions, indexes, persistence and data integrity. Keep migrations additive and reversible where practical.",
+    "qa": "Build and run focused regression tests, validate cross-service integration, inspect CI/container readiness and verify deployment health. Report evidence and unresolved failures."
 }
 
-DEPENDENCIES = {
-    "research": [],
-    "sales": ["research"],
-    "content": ["research", "sales"],
-    "support": ["research", "sales"],
-    "automation": ["research", "sales", "content", "support"],
+BUSINESS_DEPENDENCIES = {
+    "research": [], "sales": ["research"], "content": ["research", "sales"],
+    "support": ["research", "sales"], "automation": ["research", "sales", "content", "support"],
 }
+ENGINEERING_DEPENDENCIES = {
+    "backend": [], "frontend": ["backend"], "security": [], "database": [],
+    "qa": ["backend", "frontend", "security", "database"],
+}
+
+def _profile_for_objective(message: str, configured: set[str]):
+    text = (message or "").lower()
+    engineering_terms = (
+        "code", "bug", "fix", "debug", "software", "application", "app ",
+        "backend", "frontend", "api", "database", "neon", "render",
+        "deploy", "deployment", "security", "authentication", "authorization",
+        "repository", "github", "ui", "interface", "scroll", "performance",
+        "architecture", "test", "ci/cd", "production", "operator", "agentforge",
+        "improve the platform", "build the platform", "self-improv"
+    )
+    business_terms = ("marketing", "sales campaign", "leads", "customer acquisition",
+                      "content calendar", "business launch", "pricing strategy")
+    engineering_score = sum(term in text for term in engineering_terms)
+    business_score = sum(term in text for term in business_terms)
+    if engineering_score > business_score:
+        order, dependencies = ENGINEERING_AGENTS, ENGINEERING_DEPENDENCIES
+        profile = "engineering"
+    else:
+        order, dependencies = BUSINESS_AGENTS, BUSINESS_DEPENDENCIES
+        profile = "business"
+    agents = [name for name in order if name in configured]
+    if len(agents) < 2:
+        # Do not silently create an unrelated plan when the required specialists
+        # are not configured; surface the missing capability to the caller.
+        raise ValueError(f"The {profile} orchestration profile needs at least two matching configured specialists. No unrelated plan was created.")
+    return profile, agents, dependencies
 
 
 def is_orchestration_request(message: str) -> bool:
@@ -143,13 +152,11 @@ def create_orchestration(message: str, db, stamp, configured_agents) -> dict:
     """Persist one orchestration and its five specialist task records atomically."""
     ensure_orchestration_tables(db)
     configured = set(configured_agents)
-    agents = [agent for agent in AGENT_ORDER if agent in configured]
-    if len(agents) < 2:
-        raise ValueError("At least two configured specialist agents are required.")
+    profile, agents, dependencies_map = _profile_for_objective(message, configured)
 
     now = stamp()
     orchestration_id = str(uuid.uuid4())
-    title = "AgentForge SaaS launch — coordinated specialist plan"
+    title = f"AgentForge {profile} — coordinated specialist plan"
     with db() as conn:
         conn.execute(
             "INSERT INTO orchestrations(id,title,objective,status,error,created,updated) "
@@ -158,8 +165,8 @@ def create_orchestration(message: str, db, stamp, configured_agents) -> dict:
         )
         for sequence, agent in enumerate(agents):
             task_id = str(uuid.uuid4())
-            dependencies = [dep for dep in DEPENDENCIES[agent] if dep in agents]
-            task_title = f"AgentForge SaaS launch — {agent.title()} deliverable"
+            dependencies = [dep for dep in dependencies_map[agent] if dep in agents]
+            task_title = f"AgentForge {profile} — {agent.title()} deliverable"
             conn.execute(
                 "INSERT INTO tasks(id,agent,title,prompt,status,result,error,created) "
                 "VALUES(?,?,?,?,?,?,?,?)",

@@ -293,3 +293,71 @@ def test_permanent_provider_error_is_not_retried(tmp_path, monkeypatch):
     assert research["attempt_count"] == 1
     assert "after 1 attempt" in research["error"]
     assert calls == ["research"]
+
+
+def test_engineering_objective_selects_engineering_specialists_not_business_roles(tmp_path):
+    db_path = tmp_path / "engineering-orchestration.db"
+
+    def db():
+        import sqlite3
+        class Connection:
+            def __enter__(self):
+                self.conn = sqlite3.connect(db_path)
+                self.conn.row_factory = sqlite3.Row
+                return self.conn
+            def __exit__(self, *args):
+                self.conn.commit()
+                self.conn.close()
+        return Connection()
+
+    with db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT)"
+        )
+    objective = (
+        "Orchestrate a full AgentForge software engineering improvement: fix backend APIs, "
+        "frontend scrolling and navigation, strengthen application security, improve Neon "
+        "database reliability, and run regression tests plus Render deployment checks."
+    )
+    plan = agent_orchestrator.create_orchestration(
+        objective, db, lambda: "2026-12-23T00:00:00Z",
+        ["research", "sales", "content", "support", "automation",
+         "backend", "frontend", "security", "database", "qa"]
+    )
+    roles = {task["agent"] for task in plan["tasks"]}
+    assert roles == {"backend", "frontend", "security", "database", "qa"}
+    assert all("engineering" in task["title"].lower() for task in plan["tasks"])
+
+
+def test_business_objective_keeps_business_specialists(tmp_path):
+    db_path = tmp_path / "business-orchestration.db"
+
+    def db():
+        import sqlite3
+        class Connection:
+            def __enter__(self):
+                self.conn = sqlite3.connect(db_path)
+                self.conn.row_factory = sqlite3.Row
+                return self.conn
+            def __exit__(self, *args):
+                self.conn.commit()
+                self.conn.close()
+        return Connection()
+
+    with db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT)"
+        )
+    objective = (
+        "Coordinate a business launch with market research, customer acquisition, "
+        "a marketing content calendar, customer onboarding and workflow automation."
+    )
+    plan = agent_orchestrator.create_orchestration(
+        objective, db, lambda: "2026-12-23T00:00:00Z",
+        ["research", "sales", "content", "support", "automation",
+         "backend", "frontend", "security", "database", "qa"]
+    )
+    roles = {task["agent"] for task in plan["tasks"]}
+    assert roles == {"research", "sales", "content", "support", "automation"}
