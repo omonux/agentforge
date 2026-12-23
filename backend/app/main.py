@@ -561,7 +561,7 @@ async def create_task(t:Task):
   # Operator task cards and assistant commands must share the same deterministic
   # Testnet execution path. Never send exchange Testnet requests to an LLM or
   # live-web research, regardless of which specialist agent the UI selected.
-  if re.search(r"\b(binance|bybit)\\b", t.prompt, re.I) and re.search(r"\b(testnet|spot test|exchange test)\\b", t.prompt, re.I):
+  if re.search(r"\b(binance|bybit)\b", t.prompt, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", t.prompt, re.I):
    operator_result = await run_workspace_agent(t.prompt)
    result = operator_result.get("message", "Spot Testnet diagnostic returned no message.")
    diagnostic_data = operator_result.get("data")
