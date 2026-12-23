@@ -1,6 +1,7 @@
 import asyncio
 import time
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app import main, agent_orchestrator
 
@@ -398,3 +399,32 @@ def test_dependency_context_uses_real_newlines(tmp_path, monkeypatch):
     assert "\\n" not in prompt
     assert "\n\nVerified internal outputs" in prompt
     assert "\n--- Backend output ---\nVerified backend API contract.\n" in prompt
+
+
+
+def test_provider_auth_failure_is_not_retried():
+    error = HTTPException(
+        status_code=502,
+        detail="Primary AI (api.example.test): provider rejected the API key (401).",
+    )
+    assert agent_orchestrator._is_retryable_error(error) is False
+
+
+def test_provider_temporary_failure_is_retryable():
+    error = HTTPException(
+        status_code=502,
+        detail="Primary AI: request timed out or the provider could not be reached.",
+    )
+    assert agent_orchestrator._is_retryable_error(error) is True
+
+
+def test_provider_error_detail_is_safe_for_task_history():
+    error = HTTPException(
+        status_code=502,
+        detail="Provider failed with api_key=private-value and Bearer private-token",
+    )
+    safe = agent_orchestrator._safe_exception_detail(error)
+    assert safe is not None
+    assert "private-value" not in safe
+    assert "private-token" not in safe
+    assert "[redacted]" in safe
