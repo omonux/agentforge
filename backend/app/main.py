@@ -1,4 +1,4 @@
-import os, uuid, asyncio, json, re
+import os, uuid, asyncio, json, re, logging
 from .omonux_engine import fetch_candles, build_signal, validate_symbol
 from .omonux_forex import router as forex_router
 from .omonux_backtest import backtest_closed_candles
@@ -37,9 +37,11 @@ from .agent_orchestrator import (
  is_orchestration_request,
  list_orchestrations as list_agent_orchestrations,
  orchestration_worker,
+ process_orchestration,
  recover_interrupted_orchestrations,
 )
 load_dotenv()
+logger = logging.getLogger(__name__)
 DB=Path(os.getenv("DATABASE_PATH","./agentforge.db"))
 BASE=os.getenv("AI_BASE_URL","").rstrip("/")
 KEY=os.getenv("AI_API_KEY","")
@@ -1243,6 +1245,15 @@ def _create_agent_orchestration_response(user_message: str) -> dict:
   orchestration = create_agent_orchestration(user_message, db, stamp, AGENTS.keys())
  except ValueError as exc:
   return {"kind":"result","message":str(exc),"data":{"created":False}}
+ # Start the first execution immediately; the durable polling worker remains
+ # as a recovery mechanism. process_orchestration uses an atomic claim so the
+ # two paths cannot execute the same orchestration twice.
+ try:
+  asyncio.get_running_loop().create_task(process_orchestration(
+   orchestration["id"], db, ask, stamp
+  ))
+ except RuntimeError:
+  logger.error("No running event loop available to dispatch orchestration %s", orchestration["id"])
  task_lines = [
   f"{task['agent']}: {task['id']} ({task['status']}); depends on "
   + (", ".join(task["dependencies"]) or "none")

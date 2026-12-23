@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
+
+logger = logging.getLogger(__name__)
 
 
 AGENT_ORDER = ("research", "sales", "content", "support", "automation")
@@ -223,6 +226,8 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
     except Exception as exc:
         # Do not persist provider exception text: it can contain sensitive request data.
         error = f"Specialist execution failed ({type(exc).__name__}). Retry after checking AI provider configuration."
+        logger.error("Orchestration specialist failed: orchestration_task_id=%s agent=%s error_type=%s",
+                     task_id, task.get("agent"), type(exc).__name__)
         with db() as conn:
             conn.execute(
                 "UPDATE tasks SET status='failed',error=? WHERE id=?", (error, task_id)
@@ -232,13 +237,18 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
 
 async def process_orchestration(orchestration_id: str, db, ask, stamp):
     orchestration = get_orchestration(orchestration_id, db)
-    if not orchestration or orchestration["status"] in ("completed", "partial", "failed"):
+    # Claim queued work atomically. The API's immediate dispatcher and the
+    # polling worker may observe the same record; only one may own execution.
+    if not orchestration or orchestration["status"] != "queued":
         return orchestration
     with db() as conn:
-        conn.execute(
-            "UPDATE orchestrations SET status='running',error=NULL,updated=? WHERE id=?",
+        claimed = conn.execute(
+            "UPDATE orchestrations SET status='running',error=NULL,updated=? "
+            "WHERE id=? AND status='queued'",
             (stamp(), orchestration_id),
         )
+        if claimed.rowcount != 1:
+            return get_orchestration(orchestration_id, db)
 
     while True:
         current = get_orchestration(orchestration_id, db)
@@ -319,7 +329,7 @@ async def orchestration_worker(db, ask, stamp, poll_seconds: int = 2):
                 await process_orchestration(row["id"], db, ask, stamp)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            # A bad orchestration must not crash the API process or unrelated workers.
-            pass
+        except Exception as exc:
+            # Keep the queue alive, but make infrastructure failures diagnosable.
+            logger.error("Orchestration worker cycle failed: error_type=%s", type(exc).__name__)
         await asyncio.sleep(max(1, int(poll_seconds)))

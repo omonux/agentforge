@@ -1,7 +1,8 @@
+import asyncio
 import time
 
 from fastapi.testclient import TestClient
-from app import main
+from app import main, agent_orchestrator
 
 
 def login(client, monkeypatch):
@@ -186,3 +187,44 @@ def test_create_request_with_status_reporting_words_is_not_misrouted(tmp_path, m
         assert {task["agent"] for task in data["tasks"]} == {
             "research", "sales", "content", "support", "automation"
         }
+
+
+
+def test_concurrent_orchestration_dispatch_claims_work_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "agent-orchestration-claim.db")
+    with main.db() as conn:
+        conn.execute(
+            "CREATE TABLE tasks(id TEXT PRIMARY KEY, agent TEXT, title TEXT, prompt TEXT, "
+            "status TEXT, result TEXT, error TEXT, created TEXT)"
+        )
+
+    calls = []
+
+    async def fake_ask(agent, prompt):
+        calls.append(agent)
+        await asyncio.sleep(0.02)
+        return f"Completed by {agent}."
+
+    orchestration = agent_orchestrator.create_orchestration(
+        "Coordinate all five specialist agents for an internal test.",
+        main.db,
+        main.stamp,
+        main.AGENTS.keys(),
+    )
+
+    async def run_both_dispatch_paths():
+        await asyncio.gather(
+            agent_orchestrator.process_orchestration(
+                orchestration["id"], main.db, fake_ask, main.stamp
+            ),
+            agent_orchestrator.process_orchestration(
+                orchestration["id"], main.db, fake_ask, main.stamp
+            ),
+        )
+
+    asyncio.run(run_both_dispatch_paths())
+    final = agent_orchestrator.get_orchestration(orchestration["id"], main.db)
+    assert final["status"] == "completed"
+    assert len(calls) == 5
+    assert set(calls) == {"research", "sales", "content", "support", "automation"}
+    assert all(task["status"] == "completed" for task in final["tasks"])
