@@ -547,6 +547,20 @@ async def ai_test():
 
 @app.get("/api/v1/agents")
 def agents(): return [{"id":k,"name":v[0],"description":v[1]} for k,v in AGENTS.items()]
+def is_workspace_read_sequence_request(message: str) -> bool:
+ """Recognize a request to inspect workspace status and list saved tasks."""
+ q = re.sub(r"\\s+", " ", (message or "").lower()).strip()
+ workspace_requested = bool(
+  re.search(r"\\bworkspace\\b", q)
+  and re.search(r"\\b(inspect|check|show|read|retrieve|report|review|summari[sz]e|audit)\\b", q)
+ )
+ tasks_requested = bool(
+  re.search(r"\\btasks?\\b", q)
+  and re.search(r"\\b(latest|recent|saved|list|retrieve|show|read)\\b", q)
+ )
+ return workspace_requested and tasks_requested
+
+
 @app.post("/api/v1/tasks")
 async def create_task(t:Task):
  if t.agent not in AGENTS: raise HTTPException(400,"Unknown agent.")
@@ -567,6 +581,12 @@ async def create_task(t:Task):
    diagnostic_data = operator_result.get("data")
    if diagnostic_data is not None:
     result += "\n\nVerified diagnostic data:\n" + json.dumps(diagnostic_data, ensure_ascii=False, default=str)
+  elif is_workspace_read_sequence_request(t.prompt):
+   operator_result = await run_workspace_agent(t.prompt)
+   result = operator_result.get("message", "Workspace inspection returned no message.")
+   diagnostic_data = operator_result.get("data")
+   if diagnostic_data is not None:
+    result += "\n\nVerified workspace data:\n" + json.dumps(diagnostic_data, ensure_ascii=False, default=str)
   else:
    result=await ask(t.agent,t.prompt)
  except HTTPException as e:
@@ -1341,9 +1361,20 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   return brand_identity_response()
  if _forced_plan is None and is_web_research_request(user_message):
   return await run_web_research(user_message)
- try:
-  plan = _forced_plan if isinstance(_forced_plan, dict) else await _plan_workspace_action(user_message)
- except Exception:
+ if _forced_plan is None and is_workspace_read_sequence_request(user_message):
+  # Deterministic read-only actions use AgentForge's own database tools.
+  plan = {
+   "tool": "execute_sequence",
+   "message": "",
+   "args": {"steps": [
+    {"tool": "workspace_status", "args": {}},
+    {"tool": "list_tasks", "args": {}},
+   ]},
+  }
+ else:
+  try:
+   plan = _forced_plan if isinstance(_forced_plan, dict) else await _plan_workspace_action(user_message)
+  except Exception:
   return {"kind":"result","message":"I couldn't safely turn that request into an AgentForge action. Try a specific request such as: “Create a TikTok draft about AgentForge,” “Add this person as a lead: …,” or “Show my recent tasks.” Nothing was changed."}
  tool = plan.get("tool")
  args = plan.get("args") if isinstance(plan.get("args"), dict) else {}
