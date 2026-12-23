@@ -228,6 +228,7 @@ def test_operator_executes_bounded_multi_step_allowlisted_plan(tmp_path, monkeyp
             "workspace_status", "list_tasks"
         ]
         assert "completed 2 of 2" in body["message"].lower()
+        assert "\\n\\n1. workspace_status" in body["message"]
 
 
 def test_operator_rejects_unapproved_sequence_step_before_any_execution(tmp_path, monkeypatch):
@@ -278,3 +279,34 @@ def test_operator_rejects_oversized_sequence(tmp_path, monkeypatch):
         assert response.status_code == 200
         assert response.json()["data"]["sequence"]["status"] == "rejected"
         assert response.json()["data"]["sequence"]["steps_completed"] == 0
+
+
+
+def test_operator_sequence_stops_when_a_write_step_needs_missing_user_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-sequence-missing-data.db")
+
+    async def planned(_message):
+        return {
+            "tool": "execute_sequence",
+            "message": "",
+            "args": {
+                "steps": [
+                    {"tool": "create_lead", "args": {"name": "Invented Person"}},
+                    {"tool": "list_tasks", "args": {}},
+                ]
+            },
+        }
+
+    monkeypatch.setattr(main, "_plan_workspace_action", planned)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={
+            "message": "Carry out two steps: add a lead from my notes, then list recent tasks."
+        })
+        assert response.status_code == 200
+        sequence = response.json()["data"]["sequence"]
+        assert sequence["status"] == "partial"
+        assert sequence["steps_completed"] == 0
+        assert sequence["results"][0]["status"] == "blocked"
+        assert len(sequence["results"]) == 1
+        assert client.get("/api/v1/crm/leads").json() == []
