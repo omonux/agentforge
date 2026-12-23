@@ -1303,18 +1303,26 @@ async def run_workspace_agent(user_message: str) -> dict:
  import re
  testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
  if testnet_match:
-  from .omonux_spot_testnet import status as spot_testnet_status
-  snapshot = spot_testnet_status()
-  return {
-   "kind": "result",
-   "message": (
-    "Opened the AgentForge Spot Testnet execution workflow directly. No web research was used and no order was placed. "
-    "The Testnet module is available with a $25 per-order cap, $100 combined daily cap, LIMIT IOC, and explicit typed confirmation. "
-    "Next I must verify the saved TESTNET credentials and account permissions, then obtain a live Testnet quote and create an order preview. "
-    "I will not choose BUY/SELL or quantity on your behalf, and I will not submit without your exact confirmation."
-   ),
-   "data": {"testnet": snapshot, "next_step": "verify_testnet_connection_and_market", "order_submitted": False}
-  }
+  from .omonux_spot_testnet import operator_diagnostic, status as spot_testnet_status
+  exchange = "bybit" if re.search(r"\\bbybit\\b", user_message, re.I) else "binance"
+  try:
+   diagnostic = await operator_diagnostic(exchange=exchange, symbol="BTCUSDT")
+   message = (
+    f"Read-only {exchange.title()} Spot Testnet diagnostic completed. "
+    f"Authentication: {'passed' if diagnostic['authenticated'] else 'failed'}; "
+    f"Spot permission: {'passed' if diagnostic['spot_trading_permitted'] else 'failed'}; "
+    f"Emergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
+    "No order was created. To prepare a preview, specify BUY or SELL and a BTC quantity. "
+    "A preview still requires your separate exact typed confirmation before any Testnet submission."
+   )
+   return {"kind": "result", "message": message, "data": {"testnet": diagnostic, "next_step": "request_side_and_quantity", "order_submitted": False}}
+  except HTTPException as exc:
+   snapshot = spot_testnet_status()
+   return {
+    "kind": "result",
+    "message": f"Spot Testnet diagnostic could not complete: {exc.detail} No order was placed.",
+    "data": {"testnet": snapshot, "diagnostic_error": str(exc.detail), "next_step": "repair_testnet_connection", "order_submitted": False}
+   }
  if is_orchestration_request(user_message):
   return _create_agent_orchestration_response(user_message)
  if is_brand_identity_question(user_message):
