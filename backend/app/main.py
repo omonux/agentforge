@@ -17,6 +17,7 @@ from .omonux_council import run_council
 from .omonux_research import router as omonux_research_router
 from .omonux_market_intelligence import router as market_intelligence_router
 from . import admin_console
+from .github_repository import repository_context
 from pathlib import Path
 from .database import connect as connect_database, integrity_error_types, is_postgres
 from datetime import datetime, timezone
@@ -229,6 +230,8 @@ async def life(app):
    try: await task
    except asyncio.CancelledError: pass
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
+from . import connect_api
+app.include_router(connect_api.router)
 app.include_router(omonux_research_router)
 app.include_router(market_intelligence_router)
 app.include_router(admin_console.router)
@@ -264,6 +267,24 @@ def ai_provider_pair():
 
 async def ask_model(agent,prompt):
  if agent not in AGENTS: raise HTTPException(400,"Unknown agent type.")
+ if agent in {"backend", "frontend", "security", "database", "qa"} and any(
+  term in prompt.lower() for term in ("repository", "repo", "source code", "github", "inspect", "audit", "review", "code", "debug", "fix", "test")
+ ):
+  try:
+   source_context = await repository_context(agent, prompt)
+   if source_context:
+    prompt = prompt + "\n\n" + source_context
+   else:
+    prompt = prompt + (
+     "\n\nGITHUB SOURCE ACCESS STATUS: No GitHub token is configured in the encrypted Connect API vault or GITHUB_TOKEN environment variable. "
+     "Do not claim repository inspection. Ask the owner to connect a fine-grained token with Contents: read access."
+    )
+  except Exception as exc:
+   logger.warning("Read-only GitHub source inspection failed: %s", type(exc).__name__)
+   prompt = prompt + (
+    f"\n\nGITHUB SOURCE ACCESS STATUS: Repository inspection failed ({type(exc).__name__}). "
+    "Do not claim source files were inspected; report the connection failure and required permission."
+   )
  primary,backup=ai_provider_pair()
  name,policy=AGENTS[agent]
  messages=[
@@ -1466,7 +1487,7 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
   for item in recent:
    lines.append(f"{item['id']}: {item['status']}")
    lines.extend(f"  {task['agent']}: {task['status']} · {task['id']}" for task in item["tasks"])
-  return {"kind":"result","message":"\\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
+  return {"kind":"result","message":"\n".join(lines) if lines else "There are no saved multi-agent orchestrations yet.","data":{"orchestrations":recent}}
  status_requested = bool(
   re.search(r"\b(show|check|get|what(?:'s|\s+is)?|give\s+me|report)\b.{0,50}\b(status|health|overview)\b",q)
   or re.search(r"\b(status|health|overview)\s+(?:of|for)\s+(?:the\s+)?(?:agentforge\s+)?workspace\b",q)

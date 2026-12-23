@@ -25,6 +25,9 @@ SERVICES = [
         {"name":"ai_backup_api_key","label":"Backup AI API key","kind":"secret","required":False,"help":"Your own key from a different AI provider/account. Stored encrypted; add it only if you want failover."},
         {"name":"ai_backup_base_url","label":"Backup API base URL","kind":"text","required":False,"help":"OpenAI-compatible chat endpoint base, for example https://provider.example/v1."},
         {"name":"ai_backup_model","label":"Backup chat model","kind":"text","required":False,"help":"Exact model name available to a different provider host."}]},
+    {"id":"github","name":"GitHub Repository Access","group":"Engineering & Development","description":"Read-only source access for engineering specialists. The token is encrypted and only Contents: read permission is needed; AgentForge cannot push or merge code.","testable":True,"fields":[
+        {"name":"github_token","label":"GitHub fine-grained access token","kind":"secret","required":True,"help":"Create a fine-grained token restricted to omonux/agentforge with Contents: read-only and Metadata: read-only. Do not grant write access."},
+        {"name":"github_repository","label":"Repository (owner/name)","kind":"text","required":False,"help":"Defaults to omonux/agentforge. Change only if you intentionally want another repository."}]},
     {"id":"images","name":"Image AI Studio","group":"Media generation","description":"Creates and stores original images through the OpenAI Images API.","testable":True,"fields":[
         {"name":"image_api_key","label":"Image API key","kind":"secret","required":True,"help":"Can be the same provider key as your AI Agent key; save it here too."},
         {"name":"image_base_url","label":"Image API base URL","kind":"text","required":True,"help":"Example: https://api.openai.com/v1"},
@@ -95,6 +98,7 @@ SERVICES = [
 ]
 
 ENV_FALLBACKS = {
+    "github_token":"GITHUB_TOKEN","github_repository":"GITHUB_REPOSITORY",
     "ai_api_key":"AI_API_KEY","ai_base_url":"AI_BASE_URL","ai_model":"AI_MODEL",
     "ai_backup_api_key":"AI_BACKUP_API_KEY","ai_backup_base_url":"AI_BACKUP_BASE_URL","ai_backup_model":"AI_BACKUP_MODEL",
     "image_api_key":"IMAGE_API_KEY","image_base_url":"IMAGE_BASE_URL","image_model":"IMAGE_MODEL",
@@ -200,7 +204,30 @@ async def test_connection(service_id: str):
         return {"service":service_id,"status":"manual","message":"Credentials saved. This service is not activated by a credential test."}
     email_domain_verified=None
     try:
-        if service_id=="ai":
+        if service_id=="github":
+            token=secret_or_env("github_token","GITHUB_TOKEN")
+            repo=secret_or_env("github_repository","GITHUB_REPOSITORY","omonux/agentforge").strip()
+            if not token:
+                raise HTTPException(409,"Save a GitHub fine-grained token first.")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo):
+                raise HTTPException(400,"Repository must use owner/name format.")
+            headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
+                     "X-GitHub-Api-Version":"2022-11-28","User-Agent":"AgentForge-ReadOnly-Repository-Audit"}
+            async with httpx.AsyncClient(timeout=20) as client:
+                meta=await client.get(f"https://api.github.com/repos/{repo}",headers=headers)
+                if meta.status_code==404:
+                    raise HTTPException(502,"GitHub could not find this repository for the supplied token. Check repository access.")
+                if meta.status_code>=400:
+                    raise HTTPException(502,f"GitHub repository check failed (HTTP {meta.status_code}).")
+                branch=meta.json().get("default_branch") or "main"
+                tree=await client.get(f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1",headers=headers)
+                if tree.status_code in (403,404):
+                    raise HTTPException(502,"GitHub authenticated the token but denied source-tree access. Grant Contents: read-only to this repository.")
+                if tree.status_code>=400:
+                    raise HTTPException(502,f"GitHub source access check failed (HTTP {tree.status_code}).")
+                count=sum(1 for item in tree.json().get("tree",[]) if item.get("type")=="blob")
+            message=f"GitHub read-only access verified for {repo} ({branch}); {count} repository files are visible. No repository changes were made."
+        elif service_id=="ai":
             from urllib.parse import urlparse
             from .main import ai_provider_pair
             from .ai_provider_router import probe
