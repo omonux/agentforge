@@ -228,10 +228,28 @@ def list_orchestrations(db, limit: int = 20):
     return [get_orchestration(row["id"], db) for row in rows]
 
 
+def _exception_status_code(exc: Exception) -> int | None:
+    """Extract an HTTP status from FastAPI/httpx-style exceptions."""
+    value = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if value is None and response is not None:
+        value = getattr(response, "status_code", None)
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _safe_exception_detail(exc: Exception) -> str | None:
-    """Return a bounded, credential-redacted HTTP detail suitable for task history."""
+    """Return bounded, credential-redacted exception detail suitable for task history."""
     detail = getattr(exc, "detail", None)
-    if not isinstance(detail, str):
+    if detail is None or detail == "":
+        detail = str(exc)
+    if isinstance(detail, (dict, list, tuple)):
+        detail = json.dumps(detail, ensure_ascii=True, default=str)
+    elif not isinstance(detail, str):
+        detail = str(detail)
+    if not detail.strip():
         return None
     detail = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", detail)
     detail = re.sub(
@@ -239,31 +257,28 @@ def _safe_exception_detail(exc: Exception) -> str | None:
         r"\1\2[redacted]",
         detail,
     )
+    detail = re.sub(r"(?i)([?&](?:key|token|secret|api_key)=)[^&\s]+", r"\1[redacted]", detail)
     return detail[:500]
 
 
 def _is_retryable_error(exc: Exception) -> bool:
-    """Retry transient failures, not provider configuration or authorization errors."""
+    """Retry transient failures only; never burn attempts on invalid provider setup."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError)):
         return True
     detail = (_safe_exception_detail(exc) or "").lower()
     permanent_provider_errors = (
         "rejected the api key", "denied access", "model or endpoint was not found",
         "quota or billing limit is exhausted", "not configured",
-        "provider rejected the request",
+        "provider rejected the request", "invalid api key", "authentication failed",
+        "insufficient_quota", "billing limit",
     )
     if any(marker in detail for marker in permanent_provider_errors):
         return False
-    status_code = getattr(exc, "status_code", None)
-    response = getattr(exc, "response", None)
-    if status_code is None and response is not None:
-        status_code = getattr(response, "status_code", None)
+    status_code = _exception_status_code(exc)
     if status_code is not None:
-        try:
-            code = int(status_code)
-            return code == 429 or 500 <= code <= 599
-        except (TypeError, ValueError):
-            return False
+        # 408/425/429 and gateway/server errors are transient candidates.
+        # 4xx authentication, permission, model, and validation errors are not.
+        return status_code in (408, 425, 429) or 500 <= status_code <= 599
     return type(exc).__name__ in {
         "ConnectError", "ConnectTimeout", "ReadTimeout",
         "WriteTimeout", "PoolTimeout", "RemoteProtocolError",
@@ -302,7 +317,7 @@ async def _execute_ready_task(task: dict, dependency_results: dict, db, ask, sta
         except Exception as exc:
             retryable = _is_retryable_error(exc) and attempt < max_attempts
             safe_detail = _safe_exception_detail(exc)
-            status_code = getattr(exc, "status_code", None)
+            status_code = _exception_status_code(exc)
             logger.warning(
                 "Orchestration specialist attempt failed: task_id=%s agent=%s attempt=%s retryable=%s error_type=%s status_code=%s detail=%s",
                 task_id, task.get("agent"), attempt, retryable, type(exc).__name__,
