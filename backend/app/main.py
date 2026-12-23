@@ -1379,29 +1379,39 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   step_results = []
   sequence_status = "completed"
   for index, step in enumerate(validated_steps, start=1):
-   result = await run_workspace_agent(user_message, _forced_plan=step)
+   try:
+    result = await run_workspace_agent(user_message, _forced_plan=step)
+   except HTTPException as exc:
+    result = {"kind":"error","message":str(exc.detail),"data":None}
+   except Exception:
+    logger.exception("Operator sequence step failed: step=%s tool=%s", index, step["tool"])
+    result = {"kind":"error","message":"The step failed unexpectedly. Check the Operator task history and server logs.","data":None}
    step_message = result.get("message", "") if isinstance(result, dict) else ""
-   step_results.append({
-    "step": index,
-    "tool": step["tool"],
-    "status": "completed" if isinstance(result, dict) and result.get("kind") == "result" else "failed",
-    "message": step_message,
-    "data": result.get("data") if isinstance(result, dict) else None,
-   })
    lowered = step_message.lower()
    blocked = any(marker in lowered for marker in (
     "nothing was changed", "nothing was saved", "nothing was added",
     "i need the exact", "please include", "does not look valid",
-    "unsupported", "no record was found",
+    "unsupported", "no record was found", "i don't have a verified agentforge tool",
    ))
-   if not isinstance(result, dict) or result.get("kind") != "result" or blocked:
+   step_status = (
+    "completed" if isinstance(result, dict) and result.get("kind") == "result" and not blocked
+    else "blocked" if blocked else "failed"
+   )
+   step_results.append({
+    "step": index,
+    "tool": step["tool"],
+    "status": step_status,
+    "message": step_message,
+    "data": result.get("data") if isinstance(result, dict) else None,
+   })
+   if step_status != "completed":
     sequence_status = "partial"
     break
   completed = sum(1 for item in step_results if item["status"] == "completed")
   summary = f"AgentForge completed {completed} of {len(validated_steps)} planned steps."
   if sequence_status != "completed":
    summary += " The sequence stopped safely because a step could not be verified or needed more information."
-  summary += "\\n\\n" + "\\n".join(
+  summary += "\n\n" + "\n".join(
    f"{item['step']}. {item['tool']}: {item['status']} — {item['message']}"
    for item in step_results
   )
