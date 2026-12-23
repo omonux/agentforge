@@ -231,6 +231,10 @@ class AlpacaPaperBracket(BaseModel):
 @router.post("/alpaca/paper/bracket")
 async def alpaca_paper_bracket(order: AlpacaPaperBracket):
     """Submit a long-only equity bracket using Alpaca paper credentials."""
+    # Enforce the shared emergency stop for manual and automated paper entries.
+    from .main import trading_safety_status
+    if trading_safety_status().get("emergency_stopped"):
+        raise HTTPException(423, "Trading emergency stop is active. No Alpaca Paper order was submitted.")
     if not order.stop_loss < order.entry_limit < order.take_profit:
         raise HTTPException(422, "Set stop loss below the entry limit and take profit above it.")
     _validate_paper_risk(order.quantity, order.entry_limit, order.stop_loss)

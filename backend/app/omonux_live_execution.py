@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .omonux_integrations import read_secret
-from .main import db, stamp
+from .main import db, stamp, trading_safety_status
 
 router = APIRouter(prefix="/api/v1/trading/live", tags=["OMONUX Guarded Live Trading"])
 BASE_URL = "https://api.binance.com"
@@ -260,6 +260,8 @@ async def place_binance_order(request: PlaceRequest):
     state = live_trading_status()
     if state["emergency_stopped"]:
         raise HTTPException(423, "Live-trading emergency stop is active.")
+    if trading_safety_status().get("emergency_stopped"):
+        raise HTTPException(423, "Global trading emergency stop is active.")
     key, secret = live_keys()
     with db() as conn:
         preview = conn.execute("SELECT * FROM live_order_previews WHERE id=?", (request.preview_id,)).fetchone()

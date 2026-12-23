@@ -380,6 +380,10 @@ async def _scan():
     target = Decimal(0)
     stop_id = ""
     try:
+        # Recheck immediately before broker submission; the earlier scan check may be stale.
+        if (await run_in_threadpool(trading_safety_status)).get("emergency_stopped"):
+            await run_in_threadpool(_activity, "Emergency stop engaged before crypto order submission; no order was sent.")
+            return
         async with httpx.AsyncClient(timeout=10, headers=headers, follow_redirects=False) as client:
             entry_response = await client.post(PAPER + "/v2/orders", json={
                 "symbol":symbol, "qty":str(setup["quantity"]), "side":"buy", "type":"market",

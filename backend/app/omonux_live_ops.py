@@ -19,7 +19,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .main import db, stamp
+from .main import db, stamp, trading_safety_status
 from .omonux_integrations import read_secret
 from .omonux_engine import fetch_candles, ema
 
@@ -273,6 +273,8 @@ async def place_bybit(request: BybitPlace):
         preview = conn.execute("SELECT * FROM live_order_previews WHERE id=? AND exchange_name='bybit'", (request.preview_id,)).fetchone()
     if not state or state["emergency_stopped"]:
         raise HTTPException(423, "Global live-trading emergency stop is active.")
+    if trading_safety_status().get("emergency_stopped"):
+        raise HTTPException(423, "Global trading emergency stop is active.")
     if not preview or preview["state"] != "pending":
         raise HTTPException(404, "Pending Bybit order preview not found.")
     if int(time.time()) > int(preview["expires_at"]):
