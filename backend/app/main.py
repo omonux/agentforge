@@ -549,14 +549,14 @@ async def ai_test():
 def agents(): return [{"id":k,"name":v[0],"description":v[1]} for k,v in AGENTS.items()]
 def is_workspace_read_sequence_request(message: str) -> bool:
  """Recognize a request to inspect workspace status and list saved tasks."""
- q = re.sub(r"\\s+", " ", (message or "").lower()).strip()
+ q = re.sub(r"\s+", " ", (message or "").lower()).strip()
  workspace_requested = bool(
-  re.search(r"\\bworkspace\\b", q)
-  and re.search(r"\\b(inspect|check|show|read|retrieve|report|review|summari[sz]e|audit)\\b", q)
+  re.search(r"\bworkspace\b", q)
+  and re.search(r"\b(inspect|check|show|read|retrieve|report|review|summari[sz]e|audit)\b", q)
  )
  tasks_requested = bool(
-  re.search(r"\\btasks?\\b", q)
-  and re.search(r"\\b(latest|recent|saved|list|retrieve|show|read)\\b", q)
+  re.search(r"\btasks?\b", q)
+  and re.search(r"\b(latest|recent|saved|list|retrieve|show|read)\b", q)
  )
  return workspace_requested and tasks_requested
 
@@ -1375,7 +1375,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   try:
    plan = _forced_plan if isinstance(_forced_plan, dict) else await _plan_workspace_action(user_message)
   except Exception:
-  return {"kind":"result","message":"I couldn't safely turn that request into an AgentForge action. Try a specific request such as: “Create a TikTok draft about AgentForge,” “Add this person as a lead: …,” or “Show my recent tasks.” Nothing was changed."}
+   return {"kind":"result","message":"I couldn't safely turn that request into an AgentForge action. Try a specific request such as: “Create a TikTok draft about AgentForge,” “Add this person as a lead: …,” or “Show my recent tasks.” Nothing was changed."}
  tool = plan.get("tool")
  args = plan.get("args") if isinstance(plan.get("args"), dict) else {}
  message = _assistant_text(plan, "message", 1200)
