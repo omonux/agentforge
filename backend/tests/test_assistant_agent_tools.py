@@ -228,7 +228,7 @@ def test_operator_executes_bounded_multi_step_allowlisted_plan(tmp_path, monkeyp
             "workspace_status", "list_tasks"
         ]
         assert "completed 2 of 2" in body["message"].lower()
-        assert "\\n\\n1. workspace_status" in body["message"]
+        assert "\n\n1. workspace_status" in body["message"]
 
 
 def test_operator_rejects_unapproved_sequence_step_before_any_execution(tmp_path, monkeypatch):
