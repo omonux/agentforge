@@ -112,3 +112,22 @@ def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monk
         assert body["data"]["next_step"] == "verify_testnet_connection_and_market"
         assert body["data"]["order_submitted"] is False
         assert "No web research was used" in body["message"]
+
+
+def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-testnet-routing.db")
+
+    async def forbidden_web_research(*args, **kwargs):
+        raise AssertionError("Spot Testnet execution must not invoke web research")
+
+    monkeypatch.setattr(main, "run_web_research", forbidden_web_research)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/assistant/command", json={
+            "message": "Run a Binance Spot Testnet execution test and check the connection."
+        })
+        assert response.status_code == 200
+        body = response.json()
+        assert body["data"]["next_step"] == "repair_testnet_connection"
+        assert body["data"]["order_submitted"] is False
+        assert "No order was placed" in body["message"]

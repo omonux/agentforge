@@ -1303,6 +1303,30 @@ async def run_workspace_agent(user_message: str) -> dict:
  import re
  testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
  if testnet_match:
+  from .omonux_spot_testnet import operator_diagnostic, status as spot_testnet_status
+  exchange = "bybit" if re.search(r"\bbybit\b", user_message, re.I) else "binance"
+  try:
+   diagnostic = await operator_diagnostic(exchange=exchange, symbol="BTCUSDT")
+   message = (
+    f"Read-only {exchange.title()} Spot Testnet diagnostic completed. "
+    f"Authentication: {'passed' if diagnostic['authenticated'] else 'failed'}; "
+    f"Spot permission: {'passed' if diagnostic['spot_trading_permitted'] else 'failed'}; "
+    f"Emergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
+    "No order was created. To prepare a preview, specify BUY or SELL and a BTC quantity. "
+    "A preview still requires your separate exact typed confirmation before any Testnet submission."
+   )
+   return {"kind": "result", "message": message, "data": {"testnet": diagnostic, "next_step": "request_side_and_quantity", "order_submitted": False}}
+  except HTTPException as exc:
+   snapshot = spot_testnet_status()
+   return {
+    "kind": "result",
+    "message": f"Spot Testnet diagnostic could not complete: {exc.detail} No order was placed.",
+    "data": {"testnet": snapshot, "diagnostic_error": str(exc.detail), "next_step": "repair_testnet_connection", "order_submitted": False}
+   }
+ # Exchange Testnet execution is an internal AgentForge workflow, never a web-research task.
+ import re
+ testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
+ if testnet_match:
   from .omonux_spot_testnet import status as spot_testnet_status
   snapshot = spot_testnet_status()
   return {
