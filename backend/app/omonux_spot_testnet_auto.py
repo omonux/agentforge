@@ -160,7 +160,9 @@ async def run_auto_cycle(ask_fn):
             spot._assert_emergency_stop_clear()
             diagnostic = await spot.operator_diagnostic("binance", AUTO_SYMBOL)
             if not diagnostic.get("ready_for_testnet_execution"):
-                _event("AUTO_BLOCKED", details="Readiness diagnostic did not pass.")
+                with db() as conn:
+                    conn.execute("UPDATE spot_testnet_auto_settings SET enabled=0,updated=? WHERE id=1", (stamp(),))
+                _event("AUTO_DISABLED", details="Readiness diagnostic failed; owner must review and explicitly re-enable.")
                 return {"status": "BLOCKED", "diagnostic": diagnostic, "order_submitted": False}
 
             key, secret = spot._credentials("binance")
@@ -179,7 +181,9 @@ async def run_auto_cycle(ask_fn):
                     "SELECT COUNT(*) FROM spot_testnet_orders WHERE exchange_name='binance' AND state IN ('submitting','unknown')"
                 ).fetchone()[0]
             if uncertain:
-                _event("AUTO_BLOCKED", details="An earlier order has an uncertain submission state; reconcile it before another cycle.")
+                with db() as conn:
+                    conn.execute("UPDATE spot_testnet_auto_settings SET enabled=0,updated=? WHERE id=1", (stamp(),))
+                _event("AUTO_DISABLED", details="An earlier order has an uncertain submission state; reconcile it before explicitly re-enabling.")
                 return {"status": "BLOCKED", "reason": "Uncertain previous order requires reconciliation.", "order_submitted": False}
             if count >= AUTO_MAX_TRADES_PER_DAY:
                 _event("AUTO_LIMIT", details="Daily autonomous Testnet trade count reached.")
@@ -244,6 +248,10 @@ async def run_auto_cycle(ask_fn):
                 "order_submitted": True,
             }
         except HTTPException as exc:
+            if exc.status_code in (423, 503):
+                with db() as conn:
+                    conn.execute("UPDATE spot_testnet_auto_settings SET enabled=0,updated=? WHERE id=1", (stamp(),))
+                _event("AUTO_DISABLED", details=f"Safety or service guard blocked the worker ({exc.status_code}); owner review is required.")
             _event("AUTO_CYCLE_BLOCKED", details=str(exc.detail))
             return {"status": "BLOCKED", "reason": str(exc.detail), "order_submitted": False}
         except Exception as exc:
