@@ -282,6 +282,7 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
     checks = {}
     account = None
     rules = None
+    balances = {}
     key = secret = None
 
     try:
@@ -314,7 +315,10 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
                     "status": "PASS",
                     "evidence": "Spot Test Network integration is pinned to /api endpoints; /sapi transfer and withdrawal paths are rejected locally."
                 }
-                balances = {}
+                balances = {
+                    "USDT": {"free": "0", "locked": "0"},
+                    "BTC": {"free": "0", "locked": "0"},
+                }
                 for item in account.get("balances", []):
                     if item.get("asset") in ("USDT", "BTC"):
                         balances[item["asset"]] = {"free": str(item.get("free", "0")), "locked": str(item.get("locked", "0"))}
@@ -378,11 +382,25 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         safety, stopped = None, True
         checks["emergency_stop"] = {"status": "FAIL", "evidence": "Safety state unavailable; execution fails closed."}
 
-    balances = checks.get("account_balances", {}).get("balances", {})
-    all_exchange_checks = all(
-        checks.get(name, {}).get("status") == "PASS"
-        for name in ("credentials_present", "authentication", "spot_trading_permission", "withdrawal_restriction", "market_rules")
-    )
+    balances = checks.get("account_balances", {}).get("balances", balances)
+    if exchange == "binance":
+        if account is None or rules is None:
+            checks["tradeable_balance"] = {"status": "NOT VERIFIED", "evidence": "Tradeable balance requires authenticated balances and valid BTCUSDT market rules."}
+        else:
+            usdt_free = dec(balances.get("USDT", {}).get("free", "0"), "USDT free balance")
+            btc_free = dec(balances.get("BTC", {}).get("free", "0"), "BTC free balance")
+            has_buy_balance = usdt_free >= rules["min_notional"]
+            has_sell_balance = btc_free * rules["price"] >= rules["min_notional"]
+            checks["tradeable_balance"] = {
+                "status": "PASS" if has_buy_balance or has_sell_balance else "FAIL",
+                "evidence": "At least one side has enough non-locked Testnet funds for the exchange minimum order."
+                if has_buy_balance or has_sell_balance
+                else "USDT and BTC free balances are both below the exchange minimum order notional."
+            }
+    required_checks = ["credentials_present", "authentication", "spot_trading_permission", "withdrawal_restriction", "market_rules"]
+    if exchange == "binance":
+        required_checks.append("tradeable_balance")
+    all_exchange_checks = all(checks.get(name, {}).get("status") == "PASS" for name in required_checks)
     ready = all_exchange_checks and not stopped
     return {
         "exchange": exchange, "environment": "TESTNET", "symbol": symbol,
