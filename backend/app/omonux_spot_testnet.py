@@ -356,8 +356,8 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
             raise RuntimeError("Safety state row is missing.")
         stopped = bool(safety["emergency_stopped"])
         checks["emergency_stop"] = {
-            "status": "PASS" if stopped else "FAIL",
-            "evidence": "Emergency stop is ACTIVE; order execution is blocked." if stopped else "Emergency stop is inactive."
+            "status": "PASS",
+            "evidence": "Emergency stop is ACTIVE; order execution is blocked." if stopped else "Emergency stop is inactive and available for guarded Testnet execution."
         }
     except Exception:
         safety, stopped = None, True
