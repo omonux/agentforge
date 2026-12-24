@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 import uuid
+import threading
 from decimal import Decimal, ROUND_DOWN
 
 from fastapi import APIRouter, HTTPException
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import omonux_spot_testnet as spot
 from .main import db, stamp
+from .database import is_postgres
 
 router = APIRouter(prefix="/api/v1/trading/spot-testnet/auto", tags=["Binance Spot Testnet Auto"])
 AUTO_CONFIRMATION = "ENABLE BINANCE TESTNET AUTOTRADE"
@@ -27,24 +29,29 @@ AUTO_MIN_CONFIDENCE = 85
 AUTO_MAX_TRADES_PER_DAY = 2
 AUTO_COOLDOWN_SECONDS = 1800
 _AUTO_LOCK = asyncio.Lock()
+_AUTO_DDL_LOCK = threading.Lock()
+_AUTO_DDL_LOCK_ID = 731904222
 
 
 def ensure_auto_tables():
-    with db() as conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_auto_settings (
+    with _AUTO_DDL_LOCK:
+        with db() as conn:
+            if is_postgres():
+                conn.execute("SELECT pg_advisory_xact_lock(?)", (_AUTO_DDL_LOCK_ID,))
+            conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_auto_settings (
             id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
             exchange_name TEXT NOT NULL DEFAULT 'binance',
             symbol TEXT NOT NULL DEFAULT 'BTCUSDT', updated TEXT NOT NULL,
             lease_until INTEGER
         )""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_auto_events (
+            conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_auto_events (
             id TEXT PRIMARY KEY, event_type TEXT NOT NULL, action TEXT,
             confidence INTEGER, details TEXT, order_id TEXT, created_at TEXT NOT NULL
         )""")
-        conn.execute(
-            "INSERT OR IGNORE INTO spot_testnet_auto_settings(id,enabled,exchange_name,symbol,updated) VALUES(1,0,'binance','BTCUSDT',?)",
-            (stamp(),),
-        )
+            conn.execute(
+                "INSERT OR IGNORE INTO spot_testnet_auto_settings(id,enabled,exchange_name,symbol,updated) VALUES(1,0,'binance','BTCUSDT',?)",
+                (stamp(),),
+            )
 
 
 def _settings():
