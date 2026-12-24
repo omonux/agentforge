@@ -206,6 +206,8 @@ async def life(app):
    await asyncio.sleep(max(300,int(os.getenv("COMMERCE_SCAN_POLL_SECONDS","1800"))))
  workflow_scheduler=asyncio.create_task(workflow_queue_scheduler())
  orchestration_scheduler=asyncio.create_task(orchestration_worker(db, ask, stamp))
+ from .omonux_spot_testnet_auto import scheduler as spot_testnet_auto_scheduler
+ spot_testnet_auto_task=asyncio.create_task(spot_testnet_auto_scheduler(ask))
  youtube_telegram_task=asyncio.create_task(youtube_telegram_scheduler())
  commerce_task=asyncio.create_task(commerce_discovery_scheduler())
  from .alpaca_paper_auto import scheduler as alpaca_scheduler
@@ -222,16 +224,19 @@ async def life(app):
   live_scheduler.cancel()
   workflow_scheduler.cancel()
   orchestration_scheduler.cancel()
+  spot_testnet_auto_task.cancel()
   youtube_telegram_task.cancel()
   commerce_task.cancel()
   alpaca_task.cancel()
   alpaca_crypto_task.cancel()
-  for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,orchestration_scheduler,youtube_telegram_task,commerce_task,alpaca_task,alpaca_crypto_task):
+  for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,orchestration_scheduler,spot_testnet_auto_task,youtube_telegram_task,commerce_task,alpaca_task,alpaca_crypto_task):
    try: await task
    except asyncio.CancelledError: pass
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
 from . import connect_api
 app.include_router(connect_api.router)
+from .omonux_spot_testnet_auto import router as spot_testnet_auto_router
+app.include_router(spot_testnet_auto_router)
 app.include_router(omonux_research_router)
 app.include_router(market_intelligence_router)
 app.include_router(admin_console.router)
