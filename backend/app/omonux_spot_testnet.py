@@ -110,7 +110,7 @@ async def _binance(method: str, path: str, key: str, secret: str, params=None, p
         except (ValueError, TypeError):
             pass
         safe_message = str(exchange_message or "Exchange rejected the request.")
-        safe_message = re.sub(r"(?i)(api[_ -]?key|secret|signature|token|authorization)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[REDACTED]", safe_message)
+        safe_message = re.sub(r"(?i)(api[_ -]?key|secret|signature|token|authorization)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]", safe_message)
         safe_message = safe_message[:180]
         detail = f"Binance Spot Testnet HTTP rejection (status={status}, code={exchange_code}): {safe_message}"
         raise HTTPException(502, detail) from exc
