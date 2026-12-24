@@ -109,7 +109,7 @@ def test_autonomous_cycle_uses_ai_signal_but_deterministic_testnet_order_guards(
         }
 
     async def candles(*args, **kwargs):
-        return [["0", "1", "2", "0.5", "1.5", "10"]] * 60
+        return [["0", "1", "2", "0.5", "1.5", "10", str(int(__import__("time").time() * 1000) - 1000)]] * 60
 
     def available(exchange, acct, asset):
         return Decimal("100") if asset == "USDT" else Decimal("0.01")
