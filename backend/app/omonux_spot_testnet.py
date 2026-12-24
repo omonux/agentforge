@@ -7,9 +7,11 @@ and $100 combined daily notional caps. Autonomous Binance Testnet execution is a
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -35,6 +37,32 @@ MAX_ORDER = Decimal("25")
 MAX_DAILY = Decimal("100")
 PRICE_GUARD = Decimal("0.005")
 TTL = 60
+# Per-operation limits, in seconds. The signed account request gets a longer
+# read window than the tiny public time request.
+TIME_TIMEOUT = httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=2.0)
+PRIVATE_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=2.0)
+PUBLIC_TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=2.0)
+# Applies to idempotent GETs only. Order submission is always sent at most once.
+READ_ATTEMPTS = 2
+# Total wall-clock limits, including retries. Operator and Nginx give up at 120s,
+# so the diagnostic's exchange calls must end well before that.
+SIGNED_READ_DEADLINE = 40.0
+MARKET_RULES_DEADLINE = 25.0
+logger = logging.getLogger(__name__)
+
+
+class _RedactSignature(logging.Filter):
+    """httpx logs full request URLs at INFO, including signed query strings."""
+
+    def filter(self, record):
+        message = record.getMessage()
+        if "signature=" in message:
+            record.msg = re.sub(r"signature=[^&\s\"']+", "signature=[REDACTED]", message)
+            record.args = ()
+        return True
+
+
+logging.getLogger("httpx").addFilter(_RedactSignature())
 # PostgreSQL creates a composite row type alongside each table. Concurrent
 # CREATE TABLE IF NOT EXISTS statements can still race on that type, so all
 # Spot Testnet DDL is serialized with a transaction-scoped advisory lock.
@@ -81,10 +109,99 @@ def _binance_sign(secret: str, params: dict) -> dict:
     return values
 
 
+class BinanceRequestError(HTTPException):
+    """A safe Binance failure that records which stage failed and why."""
+
+    def __init__(self, status_code: int, message: str, stage: str, category: str):
+        super().__init__(status_code, f"{message} [stage={stage}, category={category}]")
+        self.stage = stage
+        self.category = category
+
+
+def _transport_category(exc: httpx.RequestError) -> str:
+    for kind, category in (
+        (httpx.ConnectTimeout, "connect_timeout"),
+        (httpx.ReadTimeout, "read_timeout"),
+        (httpx.WriteTimeout, "write_timeout"),
+        (httpx.PoolTimeout, "pool_timeout"),
+        (httpx.TimeoutException, "timeout"),
+        (httpx.ConnectError, "connect_error"),
+    ):
+        if isinstance(exc, kind):
+            return category
+    return "network_error"
+
+
+def _rejection_category(status, code) -> str:
+    if status in (418, 429):
+        return "rate_limited"
+    if code == -1021:
+        return "clock_skew"
+    if status in (401, 403) or code in (-1022, -2014, -2015):
+        return "auth_rejected"
+    if status == 451:
+        return "restricted_location"
+    if status is not None and status >= 500:
+        return "exchange_unavailable"
+    return "http_rejection"
+
+
+def _binance_failure(exc: Exception, stage: str, key: str, secret: str) -> BinanceRequestError:
+    """Convert a failure without echoing URLs, signatures, credentials or headers."""
+    status = exchange_code = None
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code if exc.response is not None else None
+        exchange_message = None
+        try:
+            payload = exc.response.json() if exc.response is not None else {}
+            if isinstance(payload, dict):
+                exchange_code = payload.get("code") if isinstance(payload.get("code"), int) else None
+                exchange_message = payload.get("msg")
+        except (ValueError, TypeError):
+            pass
+        safe_message = str(exchange_message or "Exchange rejected the request.")
+        for credential in (key, secret):
+            if credential:
+                safe_message = safe_message.replace(credential, "[REDACTED]")
+        safe_message = re.sub(r"(?i)(api[_ -]?key|secret|signature|token|authorization)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]", safe_message)
+        category = _rejection_category(status, exchange_code)
+        status_code = 502
+        message = f"Binance Spot Testnet HTTP rejection (status={status}, code={exchange_code}): {safe_message[:180]}"
+    elif isinstance(exc, httpx.TimeoutException):
+        category, status_code = _transport_category(exc), 504
+        message = "Binance Spot Testnet request timed out."
+    elif isinstance(exc, httpx.RequestError):
+        category, status_code = _transport_category(exc), 503
+        message = ("Could not connect to Binance Spot Testnet (DNS/TCP/TLS connection failure)."
+                   if category == "connect_error"
+                   else f"Binance Spot Testnet network request failed ({type(exc).__name__}).")
+    else:
+        category, status_code = "invalid_response", 502
+        message = "Binance Spot Testnet returned invalid JSON or malformed data."
+
+    # An order that may have reached the exchange must never be reported as unsent.
+    never_sent = category in ("connect_timeout", "pool_timeout", "connect_error")
+    # HTTP 408 and codes -1006/-1007 mean Binance does not know the outcome.
+    rejected = (status is not None and status < 500 and status != 408
+                and exchange_code not in (-1006, -1007))
+    if stage == "order_submission" and not (never_sent or rejected):
+        message += " Order outcome is UNKNOWN: check Testnet order history and do not retry."
+    else:
+        message += " No order was submitted."
+    logger.warning("Binance Spot Testnet request failed: stage=%s category=%s status=%s code=%s",
+                   stage, category, status, exchange_code)
+    return BinanceRequestError(status_code, message, stage, category)
+
+
+def _is_transient(exc: BinanceRequestError) -> bool:
+    return exc.category in ("connect_timeout", "read_timeout", "write_timeout", "pool_timeout",
+                            "timeout", "connect_error", "network_error")
+
+
 async def _binance_server_time_offset_ms(client) -> int:
     """Estimate Binance's clock offset using the midpoint of a public time request."""
     started_ms = int(time.time() * 1000)
-    response = await client.get(BINANCE_HOST + "/api/v3/time")
+    response = await client.get(BINANCE_HOST + "/api/v3/time", timeout=TIME_TIMEOUT)
     response.raise_for_status()
     payload = response.json()
     server_time = int(payload["serverTime"])
@@ -94,52 +211,79 @@ async def _binance_server_time_offset_ms(client) -> int:
     return server_time - ((started_ms + finished_ms) // 2)
 
 
+async def _synchronize_clock(client, key: str, secret: str) -> int:
+    for attempt in range(1, READ_ATTEMPTS + 1):
+        try:
+            return await _binance_server_time_offset_ms(client)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            failure = _binance_failure(exc, "server_time", key, secret)
+            if attempt == READ_ATTEMPTS or not _is_transient(failure):
+                raise failure from None
+
+
+async def _within(coroutine, seconds: float, label: str):
+    try:
+        return await asyncio.wait_for(coroutine, seconds)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, f"{label} exceeded its {seconds:g}s total deadline. No order was submitted.") from None
+
+
 async def _binance(method: str, path: str, key: str, secret: str, params=None, private=True):
     # Binance Spot Test Network supports /api endpoints only. Keep /sapi
     # (including withdrawal/transfer APIs) impossible from this integration.
     if not path.startswith("/api/") or path.startswith("/sapi/"):
         raise HTTPException(403, "Only Binance Spot Test Network /api endpoints are permitted.")
-    values = dict(params or {})
+    if method != "GET":
+        stage = "order_submission"
+    elif not private:
+        stage = "public_market_data"
+    else:
+        stage = "account_request" if path == "/api/v3/account" else "signed_request"
+    progress = {"stage": stage}
+    send = _binance_send(method, path, key, secret, params, private, stage, progress)
+    # Never cancel an order submission from outside: only signed reads are cut off.
+    if method != "GET" or not private:
+        return await send
     try:
-        async with httpx.AsyncClient(timeout=12) as client:
+        return await asyncio.wait_for(send, SIGNED_READ_DEADLINE)
+    except asyncio.TimeoutError:
+        current = progress["stage"]
+        logger.warning("Binance Spot Testnet request failed: stage=%s category=deadline_exceeded", current)
+        raise BinanceRequestError(
+            504, f"Binance Spot Testnet request timed out after {SIGNED_READ_DEADLINE:g}s in total. No order was submitted.",
+            current, "deadline_exceeded") from None
+
+
+async def _binance_send(method, path, key, secret, params, private, stage, progress):
+    attempts = READ_ATTEMPTS if method == "GET" and private else 1
+    timeout = PRIVATE_TIMEOUT if private else PUBLIC_TIMEOUT
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for attempt in range(1, attempts + 1):
+            values = dict(params or {})
             if private:
                 # Do not trust the container clock for signed exchange requests.
-                # Synchronize against Binance immediately before signing; this
-                # also avoids stale cached offsets after a host clock adjustment.
-                offset_ms = await _binance_server_time_offset_ms(client)
+                # Synchronize and re-sign on every attempt so a retry never
+                # reuses a stale timestamp.
+                progress["stage"] = "server_time"
+                offset_ms = await _synchronize_clock(client, key, secret)
+                progress["stage"] = stage
                 values.update({"recvWindow": RECV_WINDOW,
                                "timestamp": str(int(time.time() * 1000) + offset_ms)})
                 values = _binance_sign(secret, values)
-            response = await client.request(method, BINANCE_HOST + path, params=values,
-                                            headers={"X-MBX-APIKEY": key})
-        response.raise_for_status()
-        return response.json()
-    except httpx.HTTPStatusError as exc:
-        # Keep useful exchange diagnostics while never echoing request URLs,
-        # signatures, API keys, secrets, or response headers.
-        status = exc.response.status_code if exc.response is not None else None
-        exchange_code = None
-        exchange_message = None
-        try:
-            payload = exc.response.json() if exc.response is not None else {}
-            if isinstance(payload, dict):
-                exchange_code = payload.get("code")
-                exchange_message = payload.get("msg")
-        except (ValueError, TypeError):
-            pass
-        safe_message = str(exchange_message or "Exchange rejected the request.")
-        safe_message = re.sub(r"(?i)(api[_ -]?key|secret|signature|token|authorization)\s*[:=]\s*[^\s,;]+", r"\1=[REDACTED]", safe_message)
-        safe_message = safe_message[:180]
-        detail = f"Binance Spot Testnet HTTP rejection (status={status}, code={exchange_code}): {safe_message}"
-        raise HTTPException(502, detail) from exc
-    except httpx.TimeoutException as exc:
-        raise HTTPException(504, "Binance Spot Testnet request timed out. This was a read request; no order was submitted.") from exc
-    except httpx.ConnectError as exc:
-        raise HTTPException(503, "Could not connect to Binance Spot Testnet (DNS/TCP/TLS connection failure). No order was submitted.") from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(503, f"Binance Spot Testnet network request failed ({type(exc).__name__}). No order was submitted.") from exc
-    except ValueError as exc:
-        raise HTTPException(502, "Binance Spot Testnet returned invalid JSON or malformed data. No order was submitted.") from exc
+            try:
+                response = await client.request(method, BINANCE_HOST + path, params=values,
+                                                headers={"X-MBX-APIKEY": key}, timeout=timeout)
+                response.raise_for_status()
+                payload = response.json()
+                if stage == "account_request" and not (isinstance(payload, dict) and "canTrade" in payload):
+                    raise ValueError("Binance returned a malformed account response.")
+                return payload
+            except (httpx.HTTPError, ValueError) as exc:
+                # "from None" keeps the signed request URL out of tracebacks.
+                failure = _binance_failure(exc, stage, key, secret)
+                if attempt == attempts or not _is_transient(failure):
+                    raise failure from None
 
 
 def _bybit_sign(secret: str, timestamp: str, key: str, payload: str) -> str:
@@ -320,9 +464,19 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         if exchange == "binance":
             try:
                 account = await _binance("GET", "/api/v3/account", key, secret)
+                checks["server_time_sync"] = {"status": "PASS", "evidence": "Binance server time was retrieved and used to sign the account request."}
                 checks["authentication"] = {"status": "PASS", "evidence": "Signed account request accepted by testnet.binance.vision."}
             except HTTPException as exc:
-                checks["authentication"] = {"status": "FAIL", "evidence": str(exc.detail)}
+                failure = {"status": "FAIL", "evidence": str(exc.detail)}
+                if isinstance(exc, BinanceRequestError):
+                    failure.update({"stage": exc.stage, "error_category": exc.category})
+                if failure.get("stage") == "server_time":
+                    checks["server_time_sync"] = failure
+                    checks["authentication"] = {"status": "NOT VERIFIED", "evidence": "The signed account request was not completed because server-time synchronization failed."}
+                else:
+                    if failure.get("stage"):
+                        checks["server_time_sync"] = {"status": "PASS", "evidence": "Binance server time was retrieved before the account request."}
+                    checks["authentication"] = failure
             if account is not None:
                 can_trade = account.get("canTrade") is True
                 checks["spot_trading_permission"] = {
@@ -354,9 +508,9 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
                 }
         else:
             try:
-                account = await _account(exchange, key, secret)
+                account = await _within(_account(exchange, key, secret), SIGNED_READ_DEADLINE, "Bybit account check")
                 checks["authentication"] = {"status": "PASS", "evidence": "Signed Bybit V5 testnet account request accepted."}
-                api_info = await _bybit("GET", "/v5/user/query-api", key, secret)
+                api_info = await _within(_bybit("GET", "/v5/user/query-api", key, secret), 15.0, "Bybit permission check")
                 permissions = api_info.get("permissions") or {}
                 spot_ok = not api_info.get("readOnly") and "SpotTrade" in permissions.get("Spot", [])
                 withdrawals_ok = "Withdraw" not in permissions.get("Wallet", [])
@@ -372,7 +526,7 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         checks["market_rules"] = {"status": "NOT VERIFIED", "evidence": "Market-data check was not attempted because Testnet credentials are missing."}
     else:
         try:
-            rules = await _market_rules(exchange, symbol, key, secret)
+            rules = await _within(_market_rules(exchange, symbol, key, secret), MARKET_RULES_DEADLINE, "Market rules check")
             checks["market_rules"] = {
                 "status": "PASS",
                 "evidence": "Symbol status, Spot eligibility, tick size, quantity step, min/max quantity and minimum notional were retrieved.",
