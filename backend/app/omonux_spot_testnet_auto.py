@@ -70,8 +70,11 @@ def auto_status():
         events = conn.execute(
             "SELECT event_type,action,confidence,details,order_id,created_at FROM spot_testnet_auto_events ORDER BY created_at DESC LIMIT 20"
         ).fetchall()
-    with db() as conn:
-        safety = conn.execute("SELECT emergency_stopped,reason,updated FROM trading_safety_state WHERE id=1").fetchone()
+    try:
+        with db() as conn:
+            safety = conn.execute("SELECT emergency_stopped,reason,updated FROM trading_safety_state WHERE id=1").fetchone()
+    except Exception:
+        safety = None
     return {
         "enabled": bool(settings["enabled"]),
         "exchange": "Binance Spot Testnet",
