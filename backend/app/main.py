@@ -1390,6 +1390,22 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    Confirm as SpotConfirm, preview as create_spot_preview, confirm as confirm_spot_order,
   )
   exchange = "bybit" if re.search(r"\bbybit\b", user_message, re.I) else "binance"
+  from .omonux_spot_testnet_auto import (
+   AUTO_CONFIRMATION, AutoEnableRequest, auto_status, enable_auto, disable_auto,
+  )
+  if exchange == "binance" and re.search(r"\b(auto|autonomous)\b", user_message, re.I):
+   if re.search(r"\b(disable|stop|pause)\b", user_message, re.I):
+    snapshot = disable_auto()
+    return {"kind":"result","message":"Binance Spot Testnet autonomous mode is disabled. The emergency stop state was not changed.","data":{"testnet_auto":snapshot,"order_submitted":False}}
+   if AUTO_CONFIRMATION in user_message.upper():
+    try:
+     snapshot = await enable_auto(AutoEnableRequest(confirmation=AUTO_CONFIRMATION))
+     return {"kind":"result","message":"Binance Spot Testnet autonomous mode is enabled. The worker will only trade BTCUSDT on Testnet, subject to its confidence threshold, cooldown, daily limits and emergency stop.","data":{"testnet_auto":snapshot,"order_submitted":False}}
+    except HTTPException as exc:
+     return {"kind":"result","message":f"Autonomous Testnet mode was not enabled: {exc.detail}","data":{"testnet_auto":auto_status(),"order_submitted":False}}
+   if re.search(r"\b(status|check|show)\b", user_message, re.I):
+    snapshot = auto_status()
+    return {"kind":"result","message":"Binance Spot Testnet autonomous-mode status loaded. It is disabled unless the owner explicitly enabled it.","data":{"testnet_auto":snapshot,"order_submitted":False}}
   preview_match = re.search(r"\b(BUY|SELL)\s+([0-9]+(?:\.[0-9]+)?)\s+(BTCUSDT|BTC)\b", user_message, re.I)
   preview_id_match = re.search(r"\bpreview[_ ]id\s*[:= ]\s*([0-9a-f-]{36})\b", user_message, re.I)
   confirmation_match = re.search(r"\bCONFIRM\s+(BINANCE|BYBIT)\s+TESTNET\s+(BUY|SELL)\s+([A-Z0-9]+)\b", user_message, re.I)
