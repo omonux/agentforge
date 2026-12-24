@@ -186,8 +186,11 @@ def test_diagnostic_reports_failed_stage_without_orders(monkeypatch, tmp_path, f
     connect = _safety_db(monkeypatch, tmp_path)
     calls = _exchange(monkeypatch, **{failing: [httpx.ReadTimeout] * 2})
     result = asyncio.run(spot.operator_diagnostic())
-    auth = result["checks"]["authentication"]
-    assert (auth["status"], auth["stage"], auth["error_category"]) == ("FAIL", stage, "read_timeout")
+    checks = result["checks"]
+    name = "server_time_sync" if stage == "server_time" else "authentication"
+    assert (checks[name]["status"], checks[name]["stage"], checks[name]["error_category"]) == ("FAIL", stage, "read_timeout")
+    other = (checks["authentication"] if stage == "server_time" else checks["server_time_sync"])["status"]
+    assert other == ("NOT VERIFIED" if stage == "server_time" else "PASS")
     assert result["authenticated"] is False
     assert result["checks"]["spot_trading_permission"]["status"] == "NOT VERIFIED"
     assert result["checks"]["account_balances"]["status"] == "NOT VERIFIED"
@@ -208,7 +211,8 @@ def test_diagnostic_survives_binance_being_unavailable(monkeypatch, tmp_path):
 
     monkeypatch.setattr(RealAsyncClient, "send", unreachable)
     result = asyncio.run(spot.operator_diagnostic())
-    assert result["checks"]["authentication"]["error_category"] == "connect_error"
+    assert result["checks"]["server_time_sync"]["error_category"] == "connect_error"
+    assert result["checks"]["authentication"]["status"] == "NOT VERIFIED"
     assert result["checks"]["market_rules"]["status"] == "FAIL"
     assert result["ready_for_testnet_execution"] is False
 
@@ -223,3 +227,38 @@ def test_sapi_and_emergency_stop_protections_remain(monkeypatch, tmp_path):
         spot._assert_emergency_stop_clear()
     assert stopped.value.status_code == 423
     assert calls == []
+
+
+def _stalled(monkeypatch, stalled_paths):
+    """A transport that never answers the given paths, regardless of httpx limits."""
+    async def handler(request):
+        if request.url.path in stalled_paths:
+            await asyncio.sleep(30)
+        return httpx.Response(200, json={"serverTime": int(spot.time.time() * 1000)})
+
+    monkeypatch.setattr(spot.httpx, "AsyncClient",
+                        lambda **kwargs: RealAsyncClient(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(spot, "SIGNED_READ_DEADLINE", 0.05)
+    monkeypatch.setattr(spot, "MARKET_RULES_DEADLINE", 0.05)
+
+
+@pytest.mark.parametrize("path,stage", [("/api/v3/time", "server_time"), ("/api/v3/account", "account_request")])
+def test_total_deadline_reports_the_stalled_stage(monkeypatch, path, stage):
+    _stalled(monkeypatch, {path})
+    error = _failure()
+    assert (error.status_code, error.stage, error.category) == (504, stage, "deadline_exceeded")
+
+
+def test_diagnostic_returns_when_every_exchange_call_stalls(monkeypatch, tmp_path):
+    _safety_db(monkeypatch, tmp_path)
+    _stalled(monkeypatch, {"/api/v3/time", "/api/v3/exchangeInfo"})
+    started = spot.time.monotonic()
+    result = asyncio.run(spot.operator_diagnostic())
+    assert spot.time.monotonic() - started < 5
+    assert result["checks"]["server_time_sync"]["error_category"] == "deadline_exceeded"
+    assert result["checks"]["market_rules"]["status"] == "FAIL"
+    assert result["order_submitted"] is False
+
+
+def test_diagnostic_deadlines_fit_inside_the_request_limit():
+    assert spot.SIGNED_READ_DEADLINE + spot.MARKET_RULES_DEADLINE <= 90

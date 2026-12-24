@@ -7,6 +7,7 @@ and $100 combined daily notional caps. Autonomous Binance Testnet execution is a
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -37,13 +38,16 @@ MAX_DAILY = Decimal("100")
 PRICE_GUARD = Decimal("0.005")
 TTL = 60
 # Per-operation limits, in seconds. The signed account request gets a longer
-# read window than the tiny public time request. A diagnostic that exhausts every
-# attempt must still finish inside the 120s Operator and Nginx request limits.
+# read window than the tiny public time request.
 TIME_TIMEOUT = httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=2.0)
 PRIVATE_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=2.0)
 PUBLIC_TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=2.0)
 # Applies to idempotent GETs only. Order submission is always sent at most once.
 READ_ATTEMPTS = 2
+# Total wall-clock limits, including retries. Operator and Nginx give up at 120s,
+# so the diagnostic's exchange calls must end well before that.
+SIGNED_READ_DEADLINE = 40.0
+MARKET_RULES_DEADLINE = 25.0
 logger = logging.getLogger(__name__)
 
 
@@ -217,6 +221,13 @@ async def _synchronize_clock(client, key: str, secret: str) -> int:
                 raise failure from None
 
 
+async def _within(coroutine, seconds: float, label: str):
+    try:
+        return await asyncio.wait_for(coroutine, seconds)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, f"{label} exceeded its {seconds:g}s total deadline. No order was submitted.") from None
+
+
 async def _binance(method: str, path: str, key: str, secret: str, params=None, private=True):
     # Binance Spot Test Network supports /api endpoints only. Keep /sapi
     # (including withdrawal/transfer APIs) impossible from this integration.
@@ -228,6 +239,22 @@ async def _binance(method: str, path: str, key: str, secret: str, params=None, p
         stage = "public_market_data"
     else:
         stage = "account_request" if path == "/api/v3/account" else "signed_request"
+    progress = {"stage": stage}
+    send = _binance_send(method, path, key, secret, params, private, stage, progress)
+    # Never cancel an order submission from outside: only signed reads are cut off.
+    if method != "GET" or not private:
+        return await send
+    try:
+        return await asyncio.wait_for(send, SIGNED_READ_DEADLINE)
+    except asyncio.TimeoutError:
+        current = progress["stage"]
+        logger.warning("Binance Spot Testnet request failed: stage=%s category=deadline_exceeded", current)
+        raise BinanceRequestError(
+            504, f"Binance Spot Testnet request timed out after {SIGNED_READ_DEADLINE:g}s in total. No order was submitted.",
+            current, "deadline_exceeded") from None
+
+
+async def _binance_send(method, path, key, secret, params, private, stage, progress):
     attempts = READ_ATTEMPTS if method == "GET" and private else 1
     timeout = PRIVATE_TIMEOUT if private else PUBLIC_TIMEOUT
 
@@ -238,7 +265,9 @@ async def _binance(method: str, path: str, key: str, secret: str, params=None, p
                 # Do not trust the container clock for signed exchange requests.
                 # Synchronize and re-sign on every attempt so a retry never
                 # reuses a stale timestamp.
+                progress["stage"] = "server_time"
                 offset_ms = await _synchronize_clock(client, key, secret)
+                progress["stage"] = stage
                 values.update({"recvWindow": RECV_WINDOW,
                                "timestamp": str(int(time.time() * 1000) + offset_ms)})
                 values = _binance_sign(secret, values)
@@ -435,11 +464,19 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         if exchange == "binance":
             try:
                 account = await _binance("GET", "/api/v3/account", key, secret)
+                checks["server_time_sync"] = {"status": "PASS", "evidence": "Binance server time was retrieved and used to sign the account request."}
                 checks["authentication"] = {"status": "PASS", "evidence": "Signed account request accepted by testnet.binance.vision."}
             except HTTPException as exc:
-                checks["authentication"] = {"status": "FAIL", "evidence": str(exc.detail)}
+                failure = {"status": "FAIL", "evidence": str(exc.detail)}
                 if isinstance(exc, BinanceRequestError):
-                    checks["authentication"].update({"stage": exc.stage, "error_category": exc.category})
+                    failure.update({"stage": exc.stage, "error_category": exc.category})
+                if failure.get("stage") == "server_time":
+                    checks["server_time_sync"] = failure
+                    checks["authentication"] = {"status": "NOT VERIFIED", "evidence": "The signed account request was not completed because server-time synchronization failed."}
+                else:
+                    if failure.get("stage"):
+                        checks["server_time_sync"] = {"status": "PASS", "evidence": "Binance server time was retrieved before the account request."}
+                    checks["authentication"] = failure
             if account is not None:
                 can_trade = account.get("canTrade") is True
                 checks["spot_trading_permission"] = {
@@ -471,9 +508,9 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
                 }
         else:
             try:
-                account = await _account(exchange, key, secret)
+                account = await _within(_account(exchange, key, secret), SIGNED_READ_DEADLINE, "Bybit account check")
                 checks["authentication"] = {"status": "PASS", "evidence": "Signed Bybit V5 testnet account request accepted."}
-                api_info = await _bybit("GET", "/v5/user/query-api", key, secret)
+                api_info = await _within(_bybit("GET", "/v5/user/query-api", key, secret), 15.0, "Bybit permission check")
                 permissions = api_info.get("permissions") or {}
                 spot_ok = not api_info.get("readOnly") and "SpotTrade" in permissions.get("Spot", [])
                 withdrawals_ok = "Withdraw" not in permissions.get("Wallet", [])
@@ -489,7 +526,7 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         checks["market_rules"] = {"status": "NOT VERIFIED", "evidence": "Market-data check was not attempted because Testnet credentials are missing."}
     else:
         try:
-            rules = await _market_rules(exchange, symbol, key, secret)
+            rules = await _within(_market_rules(exchange, symbol, key, secret), MARKET_RULES_DEADLINE, "Market rules check")
             checks["market_rules"] = {
                 "status": "PASS",
                 "evidence": "Symbol status, Spot eligibility, tick size, quantity step, min/max quantity and minimum notional were retrieved.",
