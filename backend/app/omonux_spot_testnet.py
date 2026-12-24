@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import uuid
 import threading
@@ -95,10 +96,32 @@ async def _binance(method: str, path: str, key: str, secret: str, params=None, p
                                             headers={"X-MBX-APIKEY": key})
         response.raise_for_status()
         return response.json()
-    except httpx.HTTPStatusError:
-        raise HTTPException(502, "Binance Spot Testnet rejected the request. Check testnet credentials, permissions and symbol rules.")
-    except (httpx.RequestError, ValueError):
-        raise HTTPException(502, "Binance Spot Testnet could not confirm the request. Check testnet order history before retrying.")
+    except httpx.HTTPStatusError as exc:
+        # Keep useful exchange diagnostics while never echoing request URLs,
+        # signatures, API keys, secrets, or response headers.
+        status = exc.response.status_code if exc.response is not None else None
+        exchange_code = None
+        exchange_message = None
+        try:
+            payload = exc.response.json() if exc.response is not None else {}
+            if isinstance(payload, dict):
+                exchange_code = payload.get("code")
+                exchange_message = payload.get("msg")
+        except (ValueError, TypeError):
+            pass
+        safe_message = str(exchange_message or "Exchange rejected the request.")
+        safe_message = re.sub(r"(?i)(api[_ -]?key|secret|signature|token|authorization)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[REDACTED]", safe_message)
+        safe_message = safe_message[:180]
+        detail = f"Binance Spot Testnet HTTP rejection (status={status}, code={exchange_code}): {safe_message}"
+        raise HTTPException(502, detail) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "Binance Spot Testnet request timed out. This was a read request; no order was submitted.") from exc
+    except httpx.ConnectError as exc:
+        raise HTTPException(503, "Could not connect to Binance Spot Testnet (DNS/TCP/TLS connection failure). No order was submitted.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(503, f"Binance Spot Testnet network request failed ({type(exc).__name__}). No order was submitted.") from exc
+    except ValueError as exc:
+        raise HTTPException(502, "Binance Spot Testnet returned invalid JSON or malformed data. No order was submitted.") from exc
 
 
 def _bybit_sign(secret: str, timestamp: str, key: str, payload: str) -> str:
