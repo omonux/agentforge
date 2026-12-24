@@ -1406,6 +1406,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    if re.search(r"\b(status|check|show)\b", user_message, re.I):
     snapshot = auto_status()
     return {"kind":"result","message":"Binance Spot Testnet autonomous-mode status loaded. It is disabled unless the owner explicitly enabled it.","data":{"testnet_auto":snapshot,"order_submitted":False}}
+   return {"kind":"result","message":f'To enable autonomous Binance Spot Testnet trading, first pass the read-only readiness diagnostic and ensure the emergency stop is inactive. Then send exactly: "{AUTO_CONFIRMATION}". The worker is disabled by default.',"data":{"testnet_auto":auto_status(),"order_submitted":False}}
   preview_match = re.search(r"\b(BUY|SELL)\s+([0-9]+(?:\.[0-9]+)?)\s+(BTCUSDT|BTC)\b", user_message, re.I)
   preview_id_match = re.search(r"\bpreview[_ ]id\s*[:= ]\s*([0-9a-f-]{36})\b", user_message, re.I)
   confirmation_match = re.search(r"\bCONFIRM\s+(BINANCE|BYBIT)\s+TESTNET\s+(BUY|SELL)\s+([A-Z0-9]+)\b", user_message, re.I)
