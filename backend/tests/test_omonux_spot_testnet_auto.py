@@ -144,3 +144,23 @@ def test_autonomous_cycle_uses_ai_signal_but_deterministic_testnet_order_guards(
     assert len(preview_calls) == 1 and preview_calls[0].side == "BUY"
     assert len(confirm_calls) == 1
     assert confirm_calls[0].preview_id == "preview-123"
+
+
+
+def test_emergency_stop_disables_autonomous_worker_until_owner_reenables(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    with auto.db() as conn:
+        conn.execute("UPDATE spot_testnet_auto_settings SET enabled=1 WHERE id=1")
+
+    def stopped():
+        raise HTTPException(423, "Emergency stop is active.")
+
+    monkeypatch.setattr(auto.spot, "_assert_emergency_stop_clear", stopped)
+
+    async def should_not_call_ai(*args, **kwargs):
+        raise AssertionError("AI must not be called while emergency stop is active.")
+
+    result = asyncio.run(auto.run_auto_cycle(should_not_call_ai))
+    assert result["status"] == "BLOCKED"
+    assert auto.auto_status()["enabled"] is False
+    assert auto.auto_status()["emergency_stop_active"] is True
