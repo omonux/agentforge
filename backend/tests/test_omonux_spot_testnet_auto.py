@@ -94,12 +94,7 @@ def test_autonomous_cycle_uses_ai_signal_but_deterministic_testnet_order_guards(
     auto.spot.ensure_tables()
     with auto.db() as conn:
         conn.execute("UPDATE spot_testnet_auto_settings SET enabled=1 WHERE id=1")
-        conn.execute("""CREATE TABLE spot_testnet_orders (
-            id TEXT PRIMARY KEY, exchange_name TEXT, symbol TEXT, side TEXT,
-            quantity TEXT, reference_price TEXT, limit_price TEXT, notional_usdt TEXT,
-            client_order_id TEXT, exchange_order_id TEXT, state TEXT, created_at TEXT,
-            expires_at INTEGER, confirmation TEXT, response TEXT
-        )""")
+        # spot.ensure_tables() above created the persistent order table.
 
     async def diagnostic(*args, **kwargs):
         return {"ready_for_testnet_execution": True}
