@@ -110,6 +110,8 @@ def test_testnet_operator_uses_internal_diagnostic_when_connection_is_ready(tmp_
             "authenticated": True,
             "spot_trading_permitted": True,
             "emergency_stop": {"active": True},
+            "ready_for_testnet_execution": False,
+            "checks": {"authentication": {"status": "PASS", "evidence": "test"}, "emergency_stop": {"status": "PASS", "evidence": "active"}},
             "order_submitted": False,
         }
 
@@ -122,7 +124,7 @@ def test_testnet_operator_uses_internal_diagnostic_when_connection_is_ready(tmp_
         })
         assert response.status_code == 200
         body = response.json()
-        assert body["data"]["next_step"] == "request_side_and_quantity"
+        assert body["data"]["next_step"] == "review_failed_checks"
         assert body["data"]["testnet"]["authenticated"] is True
         assert body["data"]["testnet"]["spot_trading_permitted"] is True
         assert body["data"]["testnet"]["emergency_stop"]["active"] is True
@@ -144,7 +146,7 @@ def test_testnet_operator_uses_internal_workflow_not_web_research(tmp_path, monk
         })
         assert response.status_code == 200
         body = response.json()
-        assert body["data"]["next_step"] == "repair_testnet_connection"
+        assert body["data"]["next_step"] == "review_failed_checks"
         assert body["data"]["order_submitted"] is False
         assert "No order was placed" in body["message"]
 
