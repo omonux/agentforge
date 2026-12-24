@@ -245,3 +245,55 @@ def test_confirm_rechecks_emergency_stop_before_submission(monkeypatch, tmp_path
         assert exc.status_code == 423
     else:
         raise AssertionError("Emergency stop must block confirmation.")
+
+
+
+def test_binance_http_rejection_reports_safe_exchange_code(monkeypatch):
+    from fastapi import HTTPException
+
+    class Response:
+        status_code = 401
+        def raise_for_status(self):
+            raise spot.httpx.HTTPStatusError("rejected", request=None, response=self)
+        def json(self):
+            return {"code": -2015, "msg": "Invalid API-key, IP, or permissions."}
+
+    class Client:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def request(self, *args, **kwargs): return Response()
+
+    monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
+    try:
+        asyncio.run(spot._binance("GET", "/api/v3/account", "private-key", "private-secret"))
+    except HTTPException as exc:
+        assert exc.status_code == 502
+        assert "status=401" in exc.detail
+        assert "code=-2015" in exc.detail
+        assert "private-key" not in exc.detail
+        assert "private-secret" not in exc.detail
+    else:
+        raise AssertionError("HTTP rejection must be surfaced as a diagnostic failure.")
+
+
+def test_binance_timeout_is_distinguished_from_exchange_rejection(monkeypatch):
+    from fastapi import HTTPException
+
+    class Client:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def request(self, *args, **kwargs):
+            raise spot.httpx.ReadTimeout("request timed out")
+
+    monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
+    try:
+        asyncio.run(spot._binance("GET", "/api/v3/account", "private-key", "private-secret"))
+    except HTTPException as exc:
+        assert exc.status_code == 504
+        assert "timed out" in exc.detail.lower()
+        assert "private-key" not in exc.detail
+        assert "private-secret" not in exc.detail
+    else:
+        raise AssertionError("Timeout must be distinguished from HTTP rejection.")
