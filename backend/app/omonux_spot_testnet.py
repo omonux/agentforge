@@ -81,17 +81,35 @@ def _binance_sign(secret: str, params: dict) -> dict:
     return values
 
 
+async def _binance_server_time_offset_ms(client) -> int:
+    """Estimate Binance's clock offset using the midpoint of a public time request."""
+    started_ms = int(time.time() * 1000)
+    response = await client.get(BINANCE_HOST + "/api/v3/time")
+    response.raise_for_status()
+    payload = response.json()
+    server_time = int(payload["serverTime"])
+    finished_ms = int(time.time() * 1000)
+    if server_time <= 0:
+        raise ValueError("Binance returned an invalid server timestamp.")
+    return server_time - ((started_ms + finished_ms) // 2)
+
+
 async def _binance(method: str, path: str, key: str, secret: str, params=None, private=True):
     # Binance Spot Test Network supports /api endpoints only. Keep /sapi
     # (including withdrawal/transfer APIs) impossible from this integration.
     if not path.startswith("/api/") or path.startswith("/sapi/"):
         raise HTTPException(403, "Only Binance Spot Test Network /api endpoints are permitted.")
     values = dict(params or {})
-    if private:
-        values.update({"recvWindow": RECV_WINDOW, "timestamp": str(int(time.time() * 1000))})
-        values = _binance_sign(secret, values)
     try:
         async with httpx.AsyncClient(timeout=12) as client:
+            if private:
+                # Do not trust the container clock for signed exchange requests.
+                # Synchronize against Binance immediately before signing; this
+                # also avoids stale cached offsets after a host clock adjustment.
+                offset_ms = await _binance_server_time_offset_ms(client)
+                values.update({"recvWindow": RECV_WINDOW,
+                               "timestamp": str(int(time.time() * 1000) + offset_ms)})
+                values = _binance_sign(secret, values)
             response = await client.request(method, BINANCE_HOST + path, params=values,
                                             headers={"X-MBX-APIKEY": key})
         response.raise_for_status()
