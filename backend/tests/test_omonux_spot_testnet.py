@@ -30,6 +30,13 @@ def _rules():
 
 def _configure(monkeypatch, tmp_path, exchange):
     monkeypatch.setattr(spot, "db", _db_factory(tmp_path / f"{exchange}.db"))
+    with spot.db() as conn:
+        conn.execute(
+            "CREATE TABLE trading_safety_state (id INTEGER PRIMARY KEY, emergency_stopped INTEGER, reason TEXT, updated TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO trading_safety_state (id, emergency_stopped, reason, updated) VALUES (1, 0, NULL, 'test')"
+        )
     monkeypatch.setattr(spot, "_credentials", lambda _exchange: ("test-key", "test-secret"))
     async def account(_exchange, _key, _secret):
         return {"balances": []}
@@ -73,10 +80,7 @@ def test_binance_diagnostic_reports_testnet_withdrawals_as_unavailable(monkeypat
     _configure(monkeypatch, tmp_path, "binance")
     with spot.db() as conn:
         conn.execute(
-            "CREATE TABLE trading_safety_state (id INTEGER PRIMARY KEY, emergency_stopped INTEGER, reason TEXT, updated TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO trading_safety_state (id, emergency_stopped, reason, updated) VALUES (1, 1, 'test stop', 'now')"
+            "UPDATE trading_safety_state SET emergency_stopped=1, reason='test stop', updated='now' WHERE id=1"
         )
 
     async def account(_exchange, _key, _secret):
@@ -89,7 +93,11 @@ def test_binance_diagnostic_reports_testnet_withdrawals_as_unavailable(monkeypat
             ],
         }
 
-    monkeypatch.setattr(spot, "_account", account)
+    async def signed_account(method, path, key, secret, params=None, private=True):
+        assert method == "GET" and path == "/api/v3/account"
+        return await account("binance", key, secret)
+
+    monkeypatch.setattr(spot, "_binance", signed_account)
     result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
     assert result["authenticated"] is True
     assert result["spot_trading_permitted"] is True
@@ -204,3 +212,144 @@ def test_postgres_table_setup_uses_transaction_advisory_lock(monkeypatch):
         "SELECT pg_advisory_xact_lock(?)", (spot._SPOT_TESTNET_DDL_LOCK_ID,)
     )
     assert "CREATE TABLE IF NOT EXISTS spot_testnet_orders" in statements[1][0]
+
+
+def test_preview_is_blocked_by_emergency_stop(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+    with spot.db() as conn:
+        conn.execute("UPDATE trading_safety_state SET emergency_stopped=1, reason='test stop' WHERE id=1")
+    try:
+        asyncio.run(spot.preview(spot.Preview(
+            exchange="binance", symbol="BTCUSDT", side="BUY", quantity=Decimal("0.0001")
+        )))
+    except HTTPException as exc:
+        assert exc.status_code == 423
+        assert "test stop" in exc.detail
+    else:
+        raise AssertionError("Emergency stop must block a new Testnet preview.")
+
+
+def test_confirm_rechecks_emergency_stop_before_submission(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+    preview = asyncio.run(spot.preview(spot.Preview(
+        exchange="binance", symbol="BTCUSDT", side="BUY", quantity=Decimal("0.0001")
+    )))
+    with spot.db() as conn:
+        conn.execute("UPDATE trading_safety_state SET emergency_stopped=1, reason='test stop' WHERE id=1")
+    async def should_not_send(*args, **kwargs):
+        raise AssertionError("Emergency stop must prevent the exchange order call.")
+    monkeypatch.setattr(spot, "_binance", should_not_send)
+    try:
+        asyncio.run(spot.confirm(spot.Confirm(
+            preview_id=preview["preview_id"], confirmation=preview["confirmation_text"]
+        )))
+    except HTTPException as exc:
+        assert exc.status_code == 423
+    else:
+        raise AssertionError("Emergency stop must block confirmation.")
+
+
+
+def test_binance_http_rejection_reports_safe_exchange_code(monkeypatch):
+    from fastapi import HTTPException
+
+    class Response:
+        status_code = 401
+        def raise_for_status(self):
+            raise spot.httpx.HTTPStatusError("rejected", request=None, response=self)
+        def json(self):
+            return {"code": -2015, "msg": "Invalid API-key, IP, or permissions."}
+
+    class Client:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def request(self, *args, **kwargs): return Response()
+
+    monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
+    try:
+        asyncio.run(spot._binance("GET", "/api/v3/account", "private-key", "private-secret"))
+    except HTTPException as exc:
+        assert exc.status_code == 502
+        assert "status=401" in exc.detail
+        assert "code=-2015" in exc.detail
+        assert "private-key" not in exc.detail
+        assert "private-secret" not in exc.detail
+    else:
+        raise AssertionError("HTTP rejection must be surfaced as a diagnostic failure.")
+
+
+def test_binance_timeout_is_distinguished_from_exchange_rejection(monkeypatch):
+    from fastapi import HTTPException
+
+    class Client:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def request(self, *args, **kwargs):
+            raise spot.httpx.ReadTimeout("request timed out")
+
+    monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
+    try:
+        asyncio.run(spot._binance("GET", "/api/v3/account", "private-key", "private-secret"))
+    except HTTPException as exc:
+        assert exc.status_code == 504
+        assert "timed out" in exc.detail.lower()
+        assert "private-key" not in exc.detail
+        assert "private-secret" not in exc.detail
+    else:
+        raise AssertionError("Timeout must be distinguished from HTTP rejection.")
+
+
+
+def test_binance_diagnostic_reports_market_failure_separately(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+
+    async def account(_exchange, _key, _secret):
+        return {
+            "canTrade": True,
+            "balances": [
+                {"asset": "USDT", "free": "75.00", "locked": "0"},
+                {"asset": "BTC", "free": "0.002", "locked": "0"},
+            ],
+        }
+
+    async def broken_rules(*args, **kwargs):
+        raise HTTPException(503, "DNS connection failure")
+
+    monkeypatch.setattr(spot, "_account", account)
+    monkeypatch.setattr(spot, "_binance", lambda *args, **kwargs: None)
+    monkeypatch.setattr(spot, "_market_rules", broken_rules)
+    # Diagnostic intentionally calls the account endpoint directly so that
+    # authentication and canTrade remain independently observable.
+    async def direct_account(method, path, key, secret, params=None, private=True):
+        assert path == "/api/v3/account"
+        return await account("binance", key, secret)
+    monkeypatch.setattr(spot, "_binance", direct_account)
+
+    result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
+    assert result["checks"]["authentication"]["status"] == "PASS"
+    assert result["checks"]["spot_trading_permission"]["status"] == "PASS"
+    assert result["checks"]["account_balances"]["status"] == "PASS"
+    assert result["checks"]["market_rules"]["status"] == "FAIL"
+    assert "DNS" in result["checks"]["market_rules"]["evidence"]
+    assert result["order_submitted"] is False
+    assert result["ready_for_testnet_execution"] is False
+
+
+def test_binance_diagnostic_auth_failure_does_not_claim_permission(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+
+    async def rejected(*args, **kwargs):
+        raise HTTPException(502, "Binance Spot Testnet HTTP rejection (status=401, code=-2015)")
+
+    monkeypatch.setattr(spot, "_binance", rejected)
+    result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
+    assert result["checks"]["authentication"]["status"] == "FAIL"
+    assert result["checks"]["spot_trading_permission"]["status"] == "NOT VERIFIED"
+    assert result["checks"]["account_balances"]["status"] == "NOT VERIFIED"
+    assert result["order_submitted"] is False
