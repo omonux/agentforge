@@ -80,10 +80,7 @@ def test_binance_diagnostic_reports_testnet_withdrawals_as_unavailable(monkeypat
     _configure(monkeypatch, tmp_path, "binance")
     with spot.db() as conn:
         conn.execute(
-            "CREATE TABLE trading_safety_state (id INTEGER PRIMARY KEY, emergency_stopped INTEGER, reason TEXT, updated TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO trading_safety_state (id, emergency_stopped, reason, updated) VALUES (1, 1, 'test stop', 'now')"
+            "UPDATE trading_safety_state SET emergency_stopped=1, reason='test stop', updated='now' WHERE id=1"
         )
 
     async def account(_exchange, _key, _secret):
