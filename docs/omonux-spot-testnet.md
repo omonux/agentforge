@@ -31,6 +31,7 @@ Every route remains behind the application's owner-session authentication and CS
 - Bybit requests use `category=spot` and `isLeverage=0`; actual non-borrowed availability comes from `spotMaxTradeAmount` / `spotMaxTradeQty` on the Spot borrow-check endpoint.
 - LIMIT IOC orders use a 0.5% price guard against the current book.
 - Exact per-order confirmation phrase, 60-second preview expiry and single-use preview claim.
+- Shared emergency stop is checked before preview, confirmation and immediately before exchange submission; missing safety state fails closed.
 - $25 USDT per-order notional cap and $100 USDT combined UTC-day notional cap across both exchanges.
 - Exchange client IDs are saved before submission. Uncertain outcomes are marked unknown and must be reconciled; previews are never replayed.
 - Reconciliation reads the exchange order record and never places or changes an order.
