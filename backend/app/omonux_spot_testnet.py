@@ -296,7 +296,7 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
                 "status": "PASS",
                 "evidence": "Binance Spot Test Network integration is pinned to /api endpoints and rejects /sapi transfer/withdrawal paths."
             }
-        key = secret = ""
+        key = secret = None
     else:
         if exchange == "binance":
             try:
@@ -346,18 +346,23 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
                 for name in ("spot_trading_permission", "withdrawal_restriction", "account_balances"):
                     checks.setdefault(name, {"status": "NOT VERIFIED", "evidence": "Account permission or balance request did not complete."})
 
-    try:
-        rules = await _market_rules(exchange, symbol, key, secret)
-        checks["market_rules"] = {
-            "status": "PASS",
-            "evidence": "Symbol status, Spot eligibility, tick size, quantity step, min/max quantity and minimum notional were retrieved.",
-            "bid": str(rules["bid"]), "ask": str(rules["ask"]),
-            "tick_size": str(rules["tick"]), "quantity_step": str(rules["step"]),
-            "min_quantity": str(rules["min_qty"]), "max_quantity": str(rules["max_qty"]),
-            "minimum_notional": str(rules["min_notional"])
-        }
-    except HTTPException as exc:
-        checks["market_rules"] = {"status": "FAIL", "evidence": str(exc.detail)}
+    if key is None or secret is None:
+        checks["market_rules"] = {"status": "NOT VERIFIED", "evidence": "Market-data check was not attempted because Testnet credentials are missing."}
+    else:
+        try:
+            rules = await _market_rules(exchange, symbol, key, secret)
+            checks["market_rules"] = {
+                "status": "PASS",
+                "evidence": "Symbol status, Spot eligibility, tick size, quantity step, min/max quantity and minimum notional were retrieved.",
+                "bid": str(rules["bid"]), "ask": str(rules["ask"]),
+                "tick_size": str(rules["tick"]), "quantity_step": str(rules["step"]),
+                "min_quantity": str(rules["min_qty"]), "max_quantity": str(rules["max_qty"]),
+                "minimum_notional": str(rules["min_notional"])
+            }
+        except HTTPException as exc:
+            checks["market_rules"] = {"status": "FAIL", "evidence": str(exc.detail)}
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            checks["market_rules"] = {"status": "FAIL", "evidence": f"Market data response was malformed ({type(exc).__name__})."}
 
     try:
         with db() as conn:
