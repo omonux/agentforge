@@ -3,7 +3,7 @@
 This module is pinned to official testnet hosts, reads only the existing
 non-live encrypted credential names, and never enables margin or derivatives.
 Orders are LIMIT IOC with a 0.5% price guard, typed confirmation, $25/order
-and $100 combined daily notional caps. No unattended execution is provided.
+and $100 combined daily notional caps. Autonomous Binance Testnet execution is available only through a separate opt-in worker, disabled by default.
 """
 from __future__ import annotations
 
@@ -401,7 +401,13 @@ def status():
     with db() as conn:
         rows = conn.execute("SELECT exchange_name,state,COUNT(*) AS count FROM spot_testnet_orders GROUP BY exchange_name,state").fetchall()
         recent = conn.execute("SELECT id,exchange_name,symbol,side,quantity,limit_price,notional_usdt,state,created_at,exchange_order_id FROM spot_testnet_orders ORDER BY created_at DESC LIMIT 20").fetchall()
-    return {"mode": "SPOT_TESTNET_ONLY", "automatic_orders": False, "live_credentials_used": False,
+    try:
+        from .omonux_spot_testnet_auto import auto_status
+        autonomous = auto_status()
+    except Exception:
+        autonomous = {"enabled": False, "mode": "TESTNET_ONLY", "emergency_stop_active": True}
+    return {"mode": "SPOT_TESTNET_ONLY", "automatic_orders": bool(autonomous.get("enabled")), "live_credentials_used": False,
+            "autonomous_mode": autonomous,
             "limits_usdt": {"per_order": str(MAX_ORDER), "combined_daily": str(MAX_DAILY)},
             "exchanges": ["Binance Spot Testnet", "Bybit Spot Testnet"],
             "counts": [dict(x) for x in rows], "recent_orders": [dict(x) for x in recent]}
