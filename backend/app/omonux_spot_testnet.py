@@ -390,6 +390,13 @@ async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT"
         "authenticated": checks.get("authentication", {}).get("status") == "PASS",
         "spot_trading_permitted": checks.get("spot_trading_permission", {}).get("status") == "PASS",
         "withdrawals_disabled": checks.get("withdrawal_restriction", {}).get("status") == "PASS",
+        "withdrawal_safety": (
+            "NOT_APPLICABLE_TESTNET_NO_TRANSFER_OR_WITHDRAWAL_ENDPOINTS"
+            if exchange == "binance" and checks.get("withdrawal_restriction", {}).get("status") == "PASS"
+            else "WITHDRAW_PERMISSION_ABSENT"
+            if exchange == "bybit" and checks.get("withdrawal_restriction", {}).get("status") == "PASS"
+            else "NOT_VERIFIED"
+        ),
         "balances": balances,
         "market_data": ({"bid": str(rules["bid"]), "ask": str(rules["ask"]), "mid": str(rules["price"])} if rules else {}),
         "emergency_stop": {"active": stopped, "reason": safety["reason"] if safety else "Safety state unavailable"},
