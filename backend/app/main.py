@@ -1379,25 +1379,54 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
  import re
  testnet_match = re.search(r"\b(binance|bybit)\b", user_message, re.I) and re.search(r"\b(testnet|spot test|exchange test)\b", user_message, re.I)
  if _forced_plan is None and testnet_match:
-  from .omonux_spot_testnet import operator_diagnostic, status as spot_testnet_status
-  exchange = "bybit" if re.search(r"\bbybit\b", user_message, re.I) else "binance"
+  from decimal import Decimal
+  from .omonux_spot_testnet import (
+   operator_diagnostic, status as spot_testnet_status, Preview as SpotPreview,
+   Confirm as SpotConfirm, preview as create_spot_preview, confirm as confirm_spot_order,
+  )
+  exchange = "bybit" if re.search(r"\\bbybit\\b", user_message, re.I) else "binance"
+  preview_match = re.search(r"\\b(BUY|SELL)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+(BTCUSDT|BTC)\\b", user_message, re.I)
+  preview_id_match = re.search(r"\\bpreview[_ ]id\\s*[:= ]\\s*([0-9a-f-]{36})\\b", user_message, re.I)
+  confirmation_match = re.search(r"\\bCONFIRM\\s+(BINANCE|BYBIT)\\s+TESTNET\\s+(BUY|SELL)\\s+([A-Z0-9]+)\\b", user_message, re.I)
+  if preview_id_match and confirmation_match and re.search(r"\\b(confirm|submit)\\b", user_message, re.I):
+   try:
+    result = await confirm_spot_order(SpotConfirm(
+     preview_id=preview_id_match.group(1),
+     confirmation=confirmation_match.group(0).upper()
+    ))
+    return {"kind":"result","message":"Testnet order request was acknowledged by the exchange. Check the saved order record and reconcile the final status; no live account was used.","data":{"testnet_order":result,"order_submitted":True}}
+   except HTTPException as exc:
+    return {"kind":"result","message":f"Testnet confirmation was blocked or could not be verified: {exc.detail} Do not retry an uncertain submission; check Testnet order history first.","data":{"diagnostic_error":str(exc.detail),"order_submitted":False}}
+  if preview_match and re.search(r"\\b(preview|prepare|stage)\\b", user_message, re.I):
+   side, quantity, symbol = preview_match.groups()
+   symbol = "BTCUSDT" if symbol.upper() == "BTC" else symbol.upper()
+   try:
+    result = await create_spot_preview(SpotPreview(
+     exchange=exchange, symbol=symbol, side=side.upper(), quantity=Decimal(quantity)
+    ))
+    return {"kind":"result","message":f"Created a {exchange.title()} Spot Testnet order preview only. No order was submitted. To proceed, send the exact confirmation phrase and preview ID shown in the result.","data":{"testnet_preview":result,"order_submitted":False}}
+   except HTTPException as exc:
+    return {"kind":"result","message":f"Testnet preview was blocked: {exc.detail} No order was submitted.","data":{"diagnostic_error":str(exc.detail),"order_submitted":False}}
   try:
    diagnostic = await operator_diagnostic(exchange=exchange, symbol="BTCUSDT")
+   check_lines = [
+    f"{name}: {item.get('status')} — {item.get('evidence','')}"
+    for name, item in diagnostic.get("checks", {}).items()
+   ]
    message = (
-    f"Read-only {exchange.title()} Spot Testnet diagnostic completed. "
-    f"Authentication: {'passed' if diagnostic['authenticated'] else 'failed'}; "
-    f"Spot permission: {'passed' if diagnostic['spot_trading_permitted'] else 'failed'}; "
-    f"Emergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
-    "No order was created. To prepare a preview, specify BUY or SELL and a BTC quantity. "
-    "A preview still requires your separate exact typed confirmation before any Testnet submission."
+    f"{exchange.title()} Spot Testnet diagnostic — "
+    f"{'READY' if diagnostic.get('ready_for_testnet_execution') else 'NOT READY'}.\\n"
+    + "\\n".join(check_lines)
+    + f"\\nEmergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
+    + "No order was created or submitted."
    )
-   return {"kind": "result", "message": message, "data": {"testnet": diagnostic, "next_step": "request_side_and_quantity", "order_submitted": False}}
+   return {"kind":"result","message":message,"data":{"testnet":diagnostic,"next_step":"review_failed_checks","order_submitted":False}}
   except HTTPException as exc:
    snapshot = spot_testnet_status()
    return {
-    "kind": "result",
-    "message": f"Spot Testnet diagnostic could not complete: {exc.detail} No order was placed.",
-    "data": {"testnet": snapshot, "diagnostic_error": str(exc.detail), "next_step": "repair_testnet_connection", "order_submitted": False}
+    "kind":"result",
+    "message":f"Spot Testnet diagnostic failed before checks could run: {exc.detail} No order was placed.",
+    "data":{"testnet":snapshot,"diagnostic_error":str(exc.detail),"next_step":"repair_testnet_connection","order_submitted":False}
    }
  if _forced_plan is None and is_orchestration_request(user_message):
   return _create_agent_orchestration_response(user_message)
