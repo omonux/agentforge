@@ -119,7 +119,7 @@ def test_autonomous_cycle_uses_ai_signal_but_deterministic_testnet_order_guards(
 
     async def make_preview(request):
         preview_calls.append(request)
-        return {"preview_id": "preview-123", "confirmation_text": "CONFIRM BINANCE TESTNET BUY BTCUSDT"}
+        return {"preview_id": "12345678-1234-1234-1234-123456789012", "confirmation_text": "CONFIRM BINANCE TESTNET BUY BTCUSDT"}
 
     async def submit_confirm(request):
         confirm_calls.append(request)
@@ -143,7 +143,7 @@ def test_autonomous_cycle_uses_ai_signal_but_deterministic_testnet_order_guards(
     assert result["order_submitted"] is True
     assert len(preview_calls) == 1 and preview_calls[0].side == "BUY"
     assert len(confirm_calls) == 1
-    assert confirm_calls[0].preview_id == "preview-123"
+    assert confirm_calls[0].preview_id == "12345678-1234-1234-1234-123456789012"
 
 
 
