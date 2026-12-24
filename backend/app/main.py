@@ -207,7 +207,7 @@ async def life(app):
  workflow_scheduler=asyncio.create_task(workflow_queue_scheduler())
  orchestration_scheduler=asyncio.create_task(orchestration_worker(db, ask, stamp))
  from .omonux_spot_testnet_auto import scheduler as spot_testnet_auto_scheduler
- spot_testnet_auto_task=asyncio.create_task(spot_testnet_auto_scheduler(ask))
+ spot_testnet_auto_task=asyncio.create_task(spot_testnet_auto_scheduler(ask_model))
  youtube_telegram_task=asyncio.create_task(youtube_telegram_scheduler())
  commerce_task=asyncio.create_task(commerce_discovery_scheduler())
  from .alpaca_paper_auto import scheduler as alpaca_scheduler
