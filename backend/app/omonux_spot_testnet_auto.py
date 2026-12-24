@@ -201,11 +201,21 @@ async def run_auto_cycle(ask_fn):
                 "GET", "/api/v3/klines", key, secret,
                 {"symbol": AUTO_SYMBOL, "interval": "5m", "limit": 60}, private=False,
             )
-            if not isinstance(klines, list) or len(klines) < 30:
-                raise ValueError("Binance Testnet returned insufficient 5-minute candle data.")
+            import time
+            if not isinstance(klines, list):
+                raise ValueError("Binance Testnet returned malformed 5-minute candle data.")
+            now_ms = int(time.time() * 1000)
+            closed_klines = [
+                row for row in klines
+                if isinstance(row, (list, tuple)) and len(row) > 6 and int(row[6]) < now_ms
+            ]
+            if len(closed_klines) < 30:
+                raise ValueError("Binance Testnet returned insufficient closed 5-minute candles.")
+            if now_ms - int(closed_klines[-1][6]) > 10 * 60 * 1000:
+                raise ValueError("Binance Testnet candle data is stale; no order will be considered.")
             candles = [
                 {"open": row[1], "high": row[2], "low": row[3], "close": row[4], "volume": row[5]}
-                for row in klines[-60:]
+                for row in closed_klines[-60:]
             ]
             prompt = (
                 "You are AgentForge's cautious Binance Spot Testnet signal analyst. "
