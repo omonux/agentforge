@@ -297,3 +297,55 @@ def test_binance_timeout_is_distinguished_from_exchange_rejection(monkeypatch):
         assert "private-secret" not in exc.detail
     else:
         raise AssertionError("Timeout must be distinguished from HTTP rejection.")
+
+
+
+def test_binance_diagnostic_reports_market_failure_separately(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+
+    async def account(_exchange, _key, _secret):
+        return {
+            "canTrade": True,
+            "balances": [
+                {"asset": "USDT", "free": "75.00", "locked": "0"},
+                {"asset": "BTC", "free": "0.002", "locked": "0"},
+            ],
+        }
+
+    async def broken_rules(*args, **kwargs):
+        raise HTTPException(503, "DNS connection failure")
+
+    monkeypatch.setattr(spot, "_account", account)
+    monkeypatch.setattr(spot, "_binance", lambda *args, **kwargs: None)
+    monkeypatch.setattr(spot, "_market_rules", broken_rules)
+    # Diagnostic intentionally calls the account endpoint directly so that
+    # authentication and canTrade remain independently observable.
+    async def direct_account(method, path, key, secret, params=None, private=True):
+        assert path == "/api/v3/account"
+        return await account("binance", key, secret)
+    monkeypatch.setattr(spot, "_binance", direct_account)
+
+    result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
+    assert result["checks"]["authentication"]["status"] == "PASS"
+    assert result["checks"]["spot_trading_permission"]["status"] == "PASS"
+    assert result["checks"]["account_balances"]["status"] == "PASS"
+    assert result["checks"]["market_rules"]["status"] == "FAIL"
+    assert "DNS" in result["checks"]["market_rules"]["evidence"]
+    assert result["order_submitted"] is False
+    assert result["ready_for_testnet_execution"] is False
+
+
+def test_binance_diagnostic_auth_failure_does_not_claim_permission(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+
+    async def rejected(*args, **kwargs):
+        raise HTTPException(502, "Binance Spot Testnet HTTP rejection (status=401, code=-2015)")
+
+    monkeypatch.setattr(spot, "_binance", rejected)
+    result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
+    assert result["checks"]["authentication"]["status"] == "FAIL"
+    assert result["checks"]["spot_trading_permission"]["status"] == "NOT VERIFIED"
+    assert result["checks"]["account_balances"]["status"] == "NOT VERIFIED"
+    assert result["order_submitted"] is False
