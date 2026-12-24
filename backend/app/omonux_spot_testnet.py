@@ -272,57 +272,118 @@ def _day_start():
 
 
 async def operator_diagnostic(exchange: str = "binance", symbol: str = "BTCUSDT") -> dict:
-    """Read-only Testnet readiness check for the central Operator; never creates an order."""
+    """Read-only per-check Testnet readiness report; never creates an order."""
     ensure_tables()
     exchange = exchange.lower()
     symbol = symbol.upper()
     if exchange not in ("binance", "bybit"):
         raise HTTPException(400, "Choose Binance or Bybit Spot Testnet.")
-    key, secret = _credentials(exchange)
-    account = await _account(exchange, key, secret)
-    bybit_permissions = {}
-    if exchange == "bybit":
-        api_info = await _bybit("GET", "/v5/user/query-api", key, secret)
-        bybit_permissions = api_info.get("permissions") or {}
-    rules = await _market_rules(exchange, symbol, key, secret)
-    with db() as conn:
-        safety = conn.execute("SELECT emergency_stopped,reason,updated FROM trading_safety_state WHERE id=1").fetchone()
-    stopped = bool(safety["emergency_stopped"]) if safety else True
-    balances = {}
-    if exchange == "binance":
-        for item in account.get("balances", []):
-            if item.get("asset") in ("USDT", "BTC"):
-                balances[item["asset"]] = {"free": item.get("free", "0"), "locked": item.get("locked", "0")}
-    spot_permission = True if exchange == "binance" else "SpotTrade" in bybit_permissions.get("Spot", [])
-    withdrawals_disabled = True if exchange == "binance" else "Withdraw" not in bybit_permissions.get("Wallet", [])
-    withdrawal_safety = (
-        "NOT_APPLICABLE_TESTNET_NO_TRANSFER_OR_WITHDRAWAL_ENDPOINTS"
-        if exchange == "binance"
-        else "WITHDRAW_PERMISSION_ABSENT"
-    )
-    if not spot_permission or not withdrawals_disabled:
-        raise HTTPException(403, "Testnet API key does not meet Spot-only and withdrawals-disabled requirements.")
-    return {
-        "exchange": exchange,
-        "environment": "TESTNET",
-        "authenticated": True,
-        "spot_trading_permitted": spot_permission,
-        "withdrawals_disabled": withdrawals_disabled,
-        "withdrawal_safety": withdrawal_safety,
-        "symbol": symbol,
-        "market_data": {"bid": str(rules["bid"]), "ask": str(rules["ask"]), "mid": str(rules["price"])},
-        "balances": balances,
-        "emergency_stop": {"active": stopped, "reason": safety["reason"] if safety else "Safety state unavailable"},
-        "order_submission_allowed": not stopped,
-        "order_submitted": False,
-        "note": (
-            "Binance Spot Test Network cannot transfer assets in or out; this integration is restricted to /api endpoints and never calls /sapi. "
-            "Read-only Testnet diagnostic. No order was created or submitted."
-            if exchange == "binance"
-            else "Read-only Testnet diagnostic. No order was created or submitted."
-        ),
-    }
 
+    checks = {}
+    account = None
+    rules = None
+    key = secret = None
+
+    try:
+        key, secret = _credentials(exchange)
+        checks["credentials_present"] = {"status": "PASS", "evidence": "Encrypted TESTNET credential pair is present."}
+    except HTTPException as exc:
+        checks["credentials_present"] = {"status": "FAIL", "evidence": str(exc.detail)}
+        for name in ("authentication", "spot_trading_permission", "withdrawal_restriction", "account_balances", "market_rules"):
+            checks[name] = {"status": "NOT VERIFIED", "evidence": "Blocked because TESTNET credentials are unavailable."}
+    else:
+        if exchange == "binance":
+            try:
+                account = await _binance("GET", "/api/v3/account", key, secret)
+                checks["authentication"] = {"status": "PASS", "evidence": "Signed account request accepted by testnet.binance.vision."}
+            except HTTPException as exc:
+                checks["authentication"] = {"status": "FAIL", "evidence": str(exc.detail)}
+            if account is not None:
+                can_trade = account.get("canTrade") is True
+                checks["spot_trading_permission"] = {
+                    "status": "PASS" if can_trade else "FAIL",
+                    "evidence": f"Binance account canTrade={str(account.get('canTrade')).lower()}."
+                }
+                checks["withdrawal_restriction"] = {
+                    "status": "PASS",
+                    "evidence": "Spot Test Network integration is pinned to /api endpoints; /sapi transfer and withdrawal paths are rejected locally."
+                }
+                balances = {}
+                for item in account.get("balances", []):
+                    if item.get("asset") in ("USDT", "BTC"):
+                        balances[item["asset"]] = {"free": str(item.get("free", "0")), "locked": str(item.get("locked", "0"))}
+                checks["account_balances"] = {
+                    "status": "PASS",
+                    "evidence": "USDT and BTC balance fields were returned by the authenticated account endpoint.",
+                    "balances": balances
+                }
+            else:
+                for name in ("spot_trading_permission", "withdrawal_restriction", "account_balances"):
+                    checks[name] = {"status": "NOT VERIFIED", "evidence": "Account authentication did not complete."}
+        else:
+            try:
+                account = await _account(exchange, key, secret)
+                checks["authentication"] = {"status": "PASS", "evidence": "Signed Bybit V5 testnet account request accepted."}
+                api_info = await _bybit("GET", "/v5/user/query-api", key, secret)
+                permissions = api_info.get("permissions") or {}
+                spot_ok = not api_info.get("readOnly") and "SpotTrade" in permissions.get("Spot", [])
+                withdrawals_ok = "Withdraw" not in permissions.get("Wallet", [])
+                checks["spot_trading_permission"] = {"status": "PASS" if spot_ok else "FAIL", "evidence": "Bybit API permissions checked for SpotTrade and read/write access."}
+                checks["withdrawal_restriction"] = {"status": "PASS" if withdrawals_ok else "FAIL", "evidence": "Bybit API permissions checked for absence of Wallet Withdraw."}
+                checks["account_balances"] = {"status": "PASS", "evidence": "Authenticated Unified wallet-balance request returned."}
+            except HTTPException as exc:
+                checks.setdefault("authentication", {"status": "FAIL", "evidence": str(exc.detail)})
+                for name in ("spot_trading_permission", "withdrawal_restriction", "account_balances"):
+                    checks.setdefault(name, {"status": "NOT VERIFIED", "evidence": "Account permission or balance request did not complete."})
+
+        try:
+            rules = await _market_rules(exchange, symbol, key, secret)
+            checks["market_rules"] = {
+                "status": "PASS",
+                "evidence": "Symbol status, Spot eligibility, tick size, quantity step, min/max quantity and minimum notional were retrieved.",
+                "bid": str(rules["bid"]), "ask": str(rules["ask"]),
+                "tick_size": str(rules["tick"]), "quantity_step": str(rules["step"]),
+                "min_quantity": str(rules["min_qty"]), "max_quantity": str(rules["max_qty"]),
+                "minimum_notional": str(rules["min_notional"])
+            }
+        except HTTPException as exc:
+            checks["market_rules"] = {"status": "FAIL", "evidence": str(exc.detail)}
+
+    try:
+        with db() as conn:
+            safety = conn.execute("SELECT emergency_stopped,reason,updated FROM trading_safety_state WHERE id=1").fetchone()
+        if not safety:
+            raise RuntimeError("Safety state row is missing.")
+        stopped = bool(safety["emergency_stopped"])
+        checks["emergency_stop"] = {
+            "status": "PASS" if stopped else "FAIL",
+            "evidence": "Emergency stop is ACTIVE; order execution is blocked." if stopped else "Emergency stop is inactive."
+        }
+    except Exception:
+        safety, stopped = None, True
+        checks["emergency_stop"] = {"status": "FAIL", "evidence": "Safety state unavailable; execution fails closed."}
+
+    balances = checks.get("account_balances", {}).get("balances", {})
+    all_exchange_checks = all(
+        checks.get(name, {}).get("status") == "PASS"
+        for name in ("credentials_present", "authentication", "spot_trading_permission", "withdrawal_restriction", "market_rules")
+    )
+    ready = all_exchange_checks and not stopped
+    return {
+        "exchange": exchange, "environment": "TESTNET", "symbol": symbol,
+        "checks": checks,
+        "authenticated": checks.get("authentication", {}).get("status") == "PASS",
+        "spot_trading_permitted": checks.get("spot_trading_permission", {}).get("status") == "PASS",
+        "withdrawals_disabled": checks.get("withdrawal_restriction", {}).get("status") == "PASS",
+        "balances": balances,
+        "market_data": ({"bid": str(rules["bid"]), "ask": str(rules["ask"]), "mid": str(rules["price"])} if rules else {}),
+        "emergency_stop": {"active": stopped, "reason": safety["reason"] if safety else "Safety state unavailable"},
+        "diagnostic_complete": all(item.get("status") != "NOT VERIFIED" for item in checks.values()),
+        "ready_for_testnet_execution": ready,
+        "order_submission_allowed": ready,
+        "order_submitted": False,
+        "note": "Read-only Testnet diagnostic. Binance Spot Test Network supports no asset transfers or withdrawals; this integration rejects /sapi paths. No order was created or submitted."
+    }
 
 @router.get("/status")
 def status():
