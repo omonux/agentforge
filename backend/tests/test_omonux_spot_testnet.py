@@ -30,6 +30,13 @@ def _rules():
 
 def _configure(monkeypatch, tmp_path, exchange):
     monkeypatch.setattr(spot, "db", _db_factory(tmp_path / f"{exchange}.db"))
+    with spot.db() as conn:
+        conn.execute(
+            "CREATE TABLE trading_safety_state (id INTEGER PRIMARY KEY, emergency_stopped INTEGER, reason TEXT, updated TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO trading_safety_state (id, emergency_stopped, reason, updated) VALUES (1, 0, NULL, 'test')"
+        )
     monkeypatch.setattr(spot, "_credentials", lambda _exchange: ("test-key", "test-secret"))
     async def account(_exchange, _key, _secret):
         return {"balances": []}
@@ -204,3 +211,40 @@ def test_postgres_table_setup_uses_transaction_advisory_lock(monkeypatch):
         "SELECT pg_advisory_xact_lock(?)", (spot._SPOT_TESTNET_DDL_LOCK_ID,)
     )
     assert "CREATE TABLE IF NOT EXISTS spot_testnet_orders" in statements[1][0]
+
+
+def test_preview_is_blocked_by_emergency_stop(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+    with spot.db() as conn:
+        conn.execute("UPDATE trading_safety_state SET emergency_stopped=1, reason='test stop' WHERE id=1")
+    try:
+        asyncio.run(spot.preview(spot.Preview(
+            exchange="binance", symbol="BTCUSDT", side="BUY", quantity=Decimal("0.0001")
+        )))
+    except HTTPException as exc:
+        assert exc.status_code == 423
+        assert "test stop" in exc.detail
+    else:
+        raise AssertionError("Emergency stop must block a new Testnet preview.")
+
+
+def test_confirm_rechecks_emergency_stop_before_submission(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    _configure(monkeypatch, tmp_path, "binance")
+    preview = asyncio.run(spot.preview(spot.Preview(
+        exchange="binance", symbol="BTCUSDT", side="BUY", quantity=Decimal("0.0001")
+    )))
+    with spot.db() as conn:
+        conn.execute("UPDATE trading_safety_state SET emergency_stopped=1, reason='test stop' WHERE id=1")
+    async def should_not_send(*args, **kwargs):
+        raise AssertionError("Emergency stop must prevent the exchange order call.")
+    monkeypatch.setattr(spot, "_binance", should_not_send)
+    try:
+        asyncio.run(spot.confirm(spot.Confirm(
+            preview_id=preview["preview_id"], confirmation=preview["confirmation_text"]
+        )))
+    except HTTPException as exc:
+        assert exc.status_code == 423
+    else:
+        raise AssertionError("Emergency stop must block confirmation.")
