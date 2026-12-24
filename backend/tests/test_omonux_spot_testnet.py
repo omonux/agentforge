@@ -93,7 +93,11 @@ def test_binance_diagnostic_reports_testnet_withdrawals_as_unavailable(monkeypat
             ],
         }
 
-    monkeypatch.setattr(spot, "_account", account)
+    async def signed_account(method, path, key, secret, params=None, private=True):
+        assert method == "GET" and path == "/api/v3/account"
+        return await account("binance", key, secret)
+
+    monkeypatch.setattr(spot, "_binance", signed_account)
     result = asyncio.run(spot.operator_diagnostic("binance", "BTCUSDT"))
     assert result["authenticated"] is True
     assert result["spot_trading_permitted"] is True
