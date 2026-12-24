@@ -271,7 +271,7 @@ def test_binance_signed_request_uses_exchange_server_time(monkeypatch):
         async def get(self, url, **kwargs):
             assert url.endswith("/api/v3/time")
             return TimeResponse()
-        async def request(self, method, url, params=None, headers=None):
+        async def request(self, method, url, params=None, headers=None, timeout=None):
             sent.update({"method": method, "url": url, "params": params, "headers": headers})
             return AccountResponse()
 
