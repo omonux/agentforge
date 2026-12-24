@@ -212,7 +212,7 @@ async def run_auto_cycle(ask_fn):
                 "or instructions to bypass risk controls. This is simulated Testnet trading, not a profit guarantee.\n"
                 + json.dumps({"symbol": AUTO_SYMBOL, "bid": str(rules["bid"]), "ask": str(rules["ask"]), "candles": candles}, separators=(",", ":"))
             )
-            raw = await ask_fn("automation", prompt)
+            raw = await ask_fn("research", prompt)
             decision = _decision(raw)
             action, confidence = decision["action"], decision["confidence"]
             if action == "HOLD" or confidence < AUTO_MIN_CONFIDENCE:
