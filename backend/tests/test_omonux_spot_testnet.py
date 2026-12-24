@@ -252,6 +252,36 @@ def test_confirm_rechecks_emergency_stop_before_submission(monkeypatch, tmp_path
 
 
 
+
+def test_binance_signed_request_uses_exchange_server_time(monkeypatch):
+    sent = {}
+
+    class TimeResponse:
+        def raise_for_status(self): pass
+        def json(self): return {"serverTime": int(spot.time.time() * 1000) + 120000}
+
+    class AccountResponse:
+        def raise_for_status(self): pass
+        def json(self): return {"canTrade": True}
+
+    class Client:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def get(self, url, **kwargs):
+            assert url.endswith("/api/v3/time")
+            return TimeResponse()
+        async def request(self, method, url, params=None, headers=None):
+            sent.update({"method": method, "url": url, "params": params, "headers": headers})
+            return AccountResponse()
+
+    monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
+    result = asyncio.run(spot._binance("GET", "/api/v3/account", "test-key", "test-secret"))
+    assert result["canTrade"] is True
+    assert int(sent["params"]["timestamp"]) >= int(spot.time.time() * 1000) + 119000
+    assert sent["headers"]["X-MBX-APIKEY"] == "test-key"
+    assert "signature" in sent["params"]
+
 def test_binance_http_rejection_reports_safe_exchange_code(monkeypatch):
     from fastapi import HTTPException
 
@@ -262,10 +292,15 @@ def test_binance_http_rejection_reports_safe_exchange_code(monkeypatch):
         def json(self):
             return {"code": -2015, "msg": "Invalid API-key, IP, or permissions."}
 
+    class TimeResponse:
+        def raise_for_status(self): pass
+        def json(self): return {"serverTime": int(spot.time.time() * 1000)}
+
     class Client:
         def __init__(self, *args, **kwargs): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *args): return False
+        async def get(self, *args, **kwargs): return TimeResponse()
         async def request(self, *args, **kwargs): return Response()
 
     monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
@@ -288,8 +323,10 @@ def test_binance_timeout_is_distinguished_from_exchange_rejection(monkeypatch):
         def __init__(self, *args, **kwargs): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *args): return False
+        async def get(self, *args, **kwargs):
+            raise spot.httpx.ReadTimeout("time request timed out")
         async def request(self, *args, **kwargs):
-            raise spot.httpx.ReadTimeout("request timed out")
+            raise AssertionError("Signed request must not be sent when time sync fails.")
 
     monkeypatch.setattr(spot.httpx, "AsyncClient", Client)
     try:
