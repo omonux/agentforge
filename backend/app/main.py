@@ -1384,11 +1384,11 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    operator_diagnostic, status as spot_testnet_status, Preview as SpotPreview,
    Confirm as SpotConfirm, preview as create_spot_preview, confirm as confirm_spot_order,
   )
-  exchange = "bybit" if re.search(r"\\bbybit\\b", user_message, re.I) else "binance"
-  preview_match = re.search(r"\\b(BUY|SELL)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+(BTCUSDT|BTC)\\b", user_message, re.I)
-  preview_id_match = re.search(r"\\bpreview[_ ]id\\s*[:= ]\\s*([0-9a-f-]{36})\\b", user_message, re.I)
-  confirmation_match = re.search(r"\\bCONFIRM\\s+(BINANCE|BYBIT)\\s+TESTNET\\s+(BUY|SELL)\\s+([A-Z0-9]+)\\b", user_message, re.I)
-  if preview_id_match and confirmation_match and re.search(r"\\b(confirm|submit)\\b", user_message, re.I):
+  exchange = "bybit" if re.search(r"\bbybit\b", user_message, re.I) else "binance"
+  preview_match = re.search(r"\b(BUY|SELL)\s+([0-9]+(?:\.[0-9]+)?)\s+(BTCUSDT|BTC)\b", user_message, re.I)
+  preview_id_match = re.search(r"\bpreview[_ ]id\s*[:= ]\s*([0-9a-f-]{36})\b", user_message, re.I)
+  confirmation_match = re.search(r"\bCONFIRM\s+(BINANCE|BYBIT)\s+TESTNET\s+(BUY|SELL)\s+([A-Z0-9]+)\b", user_message, re.I)
+  if preview_id_match and confirmation_match and re.search(r"\b(confirm|submit)\b", user_message, re.I):
    try:
     result = await confirm_spot_order(SpotConfirm(
      preview_id=preview_id_match.group(1),
@@ -1397,7 +1397,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
     return {"kind":"result","message":"Testnet order request was acknowledged by the exchange. Check the saved order record and reconcile the final status; no live account was used.","data":{"testnet_order":result,"order_submitted":True}}
    except HTTPException as exc:
     return {"kind":"result","message":f"Testnet confirmation was blocked or could not be verified: {exc.detail} Do not retry an uncertain submission; check Testnet order history first.","data":{"diagnostic_error":str(exc.detail),"order_submitted":False}}
-  if preview_match and re.search(r"\\b(preview|prepare|stage)\\b", user_message, re.I):
+  if preview_match and re.search(r"\b(preview|prepare|stage)\b", user_message, re.I):
    side, quantity, symbol = preview_match.groups()
    symbol = "BTCUSDT" if symbol.upper() == "BTC" else symbol.upper()
    try:
@@ -1415,9 +1415,9 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    ]
    message = (
     f"{exchange.title()} Spot Testnet diagnostic — "
-    f"{'READY' if diagnostic.get('ready_for_testnet_execution') else 'NOT READY'}.\\n"
-    + "\\n".join(check_lines)
-    + f"\\nEmergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
+    f"{'READY' if diagnostic.get('ready_for_testnet_execution') else 'NOT READY'}.\n"
+    + "\n".join(check_lines)
+    + f"\nEmergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
     + "No order was created or submitted."
    )
    return {"kind":"result","message":message,"data":{"testnet":diagnostic,"next_step":"review_failed_checks","order_submitted":False}}
