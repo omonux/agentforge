@@ -34,7 +34,8 @@ def ensure_auto_tables():
         conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_auto_settings (
             id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
             exchange_name TEXT NOT NULL DEFAULT 'binance',
-            symbol TEXT NOT NULL DEFAULT 'BTCUSDT', updated TEXT NOT NULL
+            symbol TEXT NOT NULL DEFAULT 'BTCUSDT', updated TEXT NOT NULL,
+            lease_until INTEGER
         )""")
         conn.execute("""CREATE TABLE IF NOT EXISTS spot_testnet_auto_events (
             id TEXT PRIMARY KEY, event_type TEXT NOT NULL, action TEXT,
@@ -144,6 +145,17 @@ async def run_auto_cycle(ask_fn):
         settings = _settings()
         if not settings["enabled"]:
             return {"status": "DISABLED", "order_submitted": False}
+        # A database lease prevents duplicate cycles when the service has more
+        # than one worker instance. An expired lease is safe after a restart.
+        import time
+        now = int(time.time())
+        with db() as conn:
+            claimed = conn.execute(
+                "UPDATE spot_testnet_auto_settings SET lease_until=? WHERE id=1 AND enabled=1 AND (lease_until IS NULL OR lease_until<?)",
+                (now + 300, now),
+            ).rowcount
+        if claimed != 1:
+            return {"status": "SKIPPED", "reason": "Another instance owns the Testnet cycle lease.", "order_submitted": False}
         try:
             spot._assert_emergency_stop_clear()
             diagnostic = await spot.operator_diagnostic("binance", AUTO_SYMBOL)
