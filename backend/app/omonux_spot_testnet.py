@@ -227,6 +227,23 @@ class Confirm(BaseModel):
     confirmation: str = Field(min_length=15, max_length=80)
 
 
+
+def _assert_emergency_stop_clear():
+    """Fail closed when the shared trading safety state is missing or stopped."""
+    try:
+        with db() as conn:
+            safety = conn.execute(
+                "SELECT emergency_stopped,reason FROM trading_safety_state WHERE id=1"
+            ).fetchone()
+    except Exception as exc:
+        raise HTTPException(503, "Trading safety state is unavailable. Spot Testnet order submission is blocked.") from exc
+    if not safety:
+        raise HTTPException(503, "Trading safety state is missing. Spot Testnet order submission is blocked.")
+    if bool(safety["emergency_stopped"]):
+        reason = safety["reason"] or "Emergency stop is active."
+        raise HTTPException(423, f"{reason} Spot Testnet order submission is blocked.")
+
+
 def _day_start():
     return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
 
@@ -299,6 +316,7 @@ def status():
 @router.post("/preview")
 async def preview(request: Preview):
     ensure_tables()
+    _assert_emergency_stop_clear()
     exchange, symbol, side = request.exchange.lower(), request.symbol.upper(), request.side.upper()
     if not symbol.endswith("USDT"):
         raise HTTPException(400, "Only USDT-quoted Spot pairs are supported.")
@@ -343,6 +361,7 @@ async def preview(request: Preview):
 @router.post("/confirm")
 async def confirm(request: Confirm):
     ensure_tables()
+    _assert_emergency_stop_clear()
     with db() as conn:
         row = conn.execute("SELECT * FROM spot_testnet_orders WHERE id=?", (request.preview_id,)).fetchone()
     if not row or row["state"] != "pending":
@@ -377,6 +396,8 @@ async def confirm(request: Confirm):
         reference = dec(row["reference_price"], "preview reference")
         if abs(rules["price"] - reference) / reference > PRICE_GUARD:
             raise HTTPException(409, "Spot price moved more than 0.5% since preview. Do not reuse this preview.")
+        # Recheck immediately before the only exchange order-submission call.
+        _assert_emergency_stop_clear()
         if exchange == "binance":
             payload = {"symbol": row["symbol"], "side": row["side"], "type": "LIMIT",
                        "timeInForce": "IOC", "quantity": row["quantity"], "price": row["limit_price"],
