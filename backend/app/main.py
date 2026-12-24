@@ -1440,7 +1440,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
     f"{'READY' if diagnostic.get('ready_for_testnet_execution') else 'NOT READY'}.\n"
     + "\n".join(check_lines)
     + f"\nEmergency stop: {'ACTIVE — order submission blocked' if diagnostic['emergency_stop']['active'] else 'inactive'}. "
-    + "No order was created or submitted."
+    + "No order was placed or submitted."
    )
    return {"kind":"result","message":message,"data":{"testnet":diagnostic,"next_step":"review_failed_checks","order_submitted":False}}
   except HTTPException as exc:
