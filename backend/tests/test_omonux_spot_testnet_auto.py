@@ -83,3 +83,69 @@ def test_ai_decision_schema_is_strict():
             pass
         else:
             raise AssertionError(f"Invalid AI decision was accepted: {invalid}")
+
+
+
+def test_autonomous_cycle_uses_ai_signal_but_deterministic_testnet_order_guards(monkeypatch, tmp_path):
+    from decimal import Decimal
+
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setattr(auto.spot, "db", auto.db)
+    auto.spot.ensure_tables()
+    with auto.db() as conn:
+        conn.execute("UPDATE spot_testnet_auto_settings SET enabled=1 WHERE id=1")
+        conn.execute("""CREATE TABLE spot_testnet_orders (
+            id TEXT PRIMARY KEY, exchange_name TEXT, symbol TEXT, side TEXT,
+            quantity TEXT, reference_price TEXT, limit_price TEXT, notional_usdt TEXT,
+            client_order_id TEXT, exchange_order_id TEXT, state TEXT, created_at TEXT,
+            expires_at INTEGER, confirmation TEXT, response TEXT
+        )""")
+
+    async def diagnostic(*args, **kwargs):
+        return {"ready_for_testnet_execution": True}
+
+    async def account(*args, **kwargs):
+        return {"canTrade": True, "balances": []}
+
+    async def rules(*args, **kwargs):
+        return {
+            "price": Decimal("50000"), "bid": Decimal("49990"), "ask": Decimal("50010"),
+            "step": Decimal("0.00001"), "min_qty": Decimal("0.00001"),
+        }
+
+    async def candles(*args, **kwargs):
+        return [["0", "1", "2", "0.5", "1.5", "10"]] * 60
+
+    async def available(exchange, acct, asset):
+        return Decimal("100") if asset == "USDT" else Decimal("0.01")
+
+    preview_calls = []
+    confirm_calls = []
+
+    async def make_preview(request):
+        preview_calls.append(request)
+        return {"preview_id": "preview-123", "confirmation_text": "CONFIRM BINANCE TESTNET BUY BTCUSDT"}
+
+    async def submit_confirm(request):
+        confirm_calls.append(request)
+        return {"exchange_order_id": "test-order-123"}
+
+    monkeypatch.setattr(auto.spot, "_assert_emergency_stop_clear", lambda: None)
+    monkeypatch.setattr(auto.spot, "operator_diagnostic", diagnostic)
+    monkeypatch.setattr(auto.spot, "_credentials", lambda _exchange: ("test-key", "test-secret"))
+    monkeypatch.setattr(auto.spot, "_account", account)
+    monkeypatch.setattr(auto.spot, "_market_rules", rules)
+    monkeypatch.setattr(auto.spot, "_binance", candles)
+    monkeypatch.setattr(auto.spot, "_free_balance", available)
+    monkeypatch.setattr(auto.spot, "preview", make_preview)
+    monkeypatch.setattr(auto.spot, "confirm", submit_confirm)
+
+    async def ai(_agent, _prompt):
+        return '{"action":"BUY","confidence":92,"rationale":"test signal"}'
+
+    result = asyncio.run(auto.run_auto_cycle(ai))
+    assert result["status"] == "ORDER_ACKNOWLEDGED"
+    assert result["order_submitted"] is True
+    assert len(preview_calls) == 1 and preview_calls[0].side == "BUY"
+    assert len(confirm_calls) == 1
+    assert confirm_calls[0].preview_id == "preview-123"
