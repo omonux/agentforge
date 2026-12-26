@@ -89,18 +89,25 @@ export default function OmonuxVoiceAssistant() {
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [lastReply, setLastReply] = useState(GREETING);
   const conversationRef = useRef<HTMLDivElement>(null);
   const recognition = useRef<any>(null);
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
+  const voiceModeRef = useRef(false);
+  const busyRef = useRef(false);
+  const speakingRef = useRef(false);
+  const restartTimer = useRef<number | null>(null);
   const speechSupported = typeof window !== "undefined" && "speechSynthesis" in window;
 
   useEffect(() => {
     if (conversationRef.current) conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
   }, [turns, busy]);
   useEffect(() => () => {
+    voiceModeRef.current = false;
+    if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
     recognition.current?.abort();
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   }, []);
@@ -108,22 +115,77 @@ export default function OmonuxVoiceAssistant() {
   function stopSpeaking() {
     if (speechSupported) window.speechSynthesis.cancel();
     speech.current = null;
+    speakingRef.current = false;
     setSpeaking(false);
   }
 
+  function scheduleNextListeningTurn() {
+    if (!voiceModeRef.current || busyRef.current || speakingRef.current) return;
+    if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
+    restartTimer.current = window.setTimeout(() => {
+      restartTimer.current = null;
+      if (voiceModeRef.current && !busyRef.current && !speakingRef.current) startRecognition();
+    }, 450);
+  }
+
   function speak(text: string) {
-    if (!speechSupported || muted) return;
+    if (!speechSupported) {
+      setError("Spoken replies are not supported in this browser. Use the latest Chrome or Edge.");
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      return;
+    }
+    if (muted || !text.trim()) {
+      scheduleNextListeningTurn();
+      return;
+    }
     stopSpeaking();
-    const utterance = new SpeechSynthesisUtterance(text.slice(0, 3000));
-    utterance.lang = "en-US";
-    utterance.rate = 0.96;
-    const voice = window.speechSynthesis.getVoices().find(item => item.lang.toLowerCase().startsWith("en"));
-    if (voice) utterance.voice = voice;
-    utterance.onstart = () => setSpeaking(true);
-    utterance.onend = () => { setSpeaking(false); speech.current = null; };
-    utterance.onerror = () => { setSpeaking(false); speech.current = null; };
-    speech.current = utterance;
-    window.speechSynthesis.speak(utterance);
+    const normalized = text.replace(/\s+/g, " ").trim();
+    const sentences = normalized.match(/[^.!?]+[.!?]?/g) || [normalized];
+    const chunks: string[] = [];
+    for (const sentence of sentences) {
+      let part = "";
+      for (const word of sentence.trim().split(/\s+/)) {
+        if ((part + " " + word).trim().length > 190 && part) {
+          chunks.push(part);
+          part = word;
+        } else {
+          part = (part + " " + word).trim();
+        }
+      }
+      if (part) chunks.push(part);
+    }
+    let index = 0;
+    const speakNext = () => {
+      if (index >= chunks.length) {
+        speech.current = null;
+        speakingRef.current = false;
+        setSpeaking(false);
+        scheduleNextListeningTurn();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunks[index++]);
+      utterance.lang = navigator.language || "en-US";
+      utterance.rate = 0.96;
+      const available = window.speechSynthesis.getVoices();
+      const voice = available.find(item => item.lang.toLowerCase() === utterance.lang.toLowerCase())
+        || available.find(item => item.lang.toLowerCase().startsWith("en"));
+      if (voice) utterance.voice = voice;
+      utterance.onstart = () => { speakingRef.current = true; setSpeaking(true); };
+      utterance.onend = speakNext;
+      utterance.onerror = event => {
+        if (event.error !== "canceled" && event.error !== "interrupted") {
+          setError("Voice playback failed. Check your device volume and browser sound permissions.");
+        }
+        speakNext();
+      };
+      speech.current = utterance;
+      window.speechSynthesis.resume();
+      window.speechSynthesis.speak(utterance);
+    };
+    speakingRef.current = true;
+    setSpeaking(true);
+    speakNext();
   }
 
   async function genericAnswer(prompt: string): Promise<string> {
@@ -145,12 +207,24 @@ export default function OmonuxVoiceAssistant() {
   async function send(value: string, confirmed = false) {
     const prompt = value.trim();
     if (!prompt || busy) return;
+    if (!confirmed && pendingAction && /^(yes|yeah|yep|confirm|approve|approved|go ahead|do it)$/i.test(prompt)) {
+      setTurns(previous => [...previous, { role: "user", text: prompt }]);
+      await send(pendingAction, true);
+      return;
+    }
+    if (!confirmed && pendingAction && /^(no|nope|cancel|stop|don't|do not)$/i.test(prompt)) {
+      setPendingAction(null);
+      setTurns(previous => [...previous, { role: "user", text: prompt }, { role: "assistant", text: "Cancelled. No change was made." }]);
+      speak("Cancelled. No change was made.");
+      return;
+    }
     setQuestion("");
     setError("");
     stopSpeaking();
     recognition.current?.stop();
     setListening(false);
     if (!confirmed) setTurns(previous => [...previous, { role: "user", text: prompt }]);
+    busyRef.current = true;
     setBusy(true);
     try {
       const response = await apiFetch(API + "/api/v1/assistant/command", {
@@ -189,35 +263,85 @@ export default function OmonuxVoiceAssistant() {
       setTurns(previous => [...previous, { role: "assistant", text: message }]);
       speak(message);
     } finally {
+      busyRef.current = false;
       setBusy(false);
+      if (voiceModeRef.current && !speakingRef.current) scheduleNextListeningTurn();
+    }
+  }
+
+  function startRecognition() {
+    if (!voiceModeRef.current || busyRef.current || speakingRef.current) return;
+    const w = window as SpeechWindow;
+    const SpeechRecognition = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setError("Voice input is not available in this browser. Try the latest Chrome or Edge, or type your request.");
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      return;
+    }
+    try {
+      const instance = new SpeechRecognition();
+      recognition.current = instance;
+      instance.lang = navigator.language || "en-US";
+      instance.continuous = false;
+      instance.interimResults = false;
+      instance.maxAlternatives = 1;
+      instance.onstart = () => { setError(""); setListening(true); };
+      instance.onresult = (event: any) => {
+        let transcript = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || "";
+        }
+        if (!transcript.trim()) return;
+        if (/^(stop listening|pause voice|end voice conversation)$/i.test(transcript.trim())) {
+          voiceModeRef.current = false;
+          setVoiceMode(false);
+          recognition.current?.stop();
+          setListening(false);
+          setTurns(previous => [...previous, { role: "user", text: transcript.trim() }, { role: "assistant", text: "Voice conversation paused." }]);
+          setLastReply("Voice conversation paused.");
+          return;
+        }
+        void send(transcript.trim());
+      };
+      instance.onerror = (event: any) => {
+        setListening(false);
+        const reason = event.error;
+        if (reason === "not-allowed" || reason === "service-not-allowed" || reason === "audio-capture") {
+          setError(reason === "audio-capture" ? "No microphone was detected. Connect or enable a microphone and try again." : "Microphone permission or speech recognition was blocked. Allow microphone access for this site.");
+          voiceModeRef.current = false;
+          setVoiceMode(false);
+        } else if (reason !== "no-speech" && reason !== "aborted") {
+          setError(reason === "network" ? "Speech recognition needs an internet connection. Check your connection and try again." : "I couldn't hear that clearly. Please try again.");
+        }
+      };
+      instance.onend = () => {
+        setListening(false);
+        if (voiceModeRef.current && !busyRef.current && !speakingRef.current) scheduleNextListeningTurn();
+      };
+      instance.start();
+    } catch {
+      setError("Could not start the microphone. Check browser permission and try again.");
+      setListening(false);
+      voiceModeRef.current = false;
+      setVoiceMode(false);
     }
   }
 
   function listen() {
-    if (listening) { recognition.current?.stop(); setListening(false); return; }
-    const w = window as SpeechWindow;
-    const SpeechRecognition = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!SpeechRecognition) { setError("Voice input is not available in this browser. Try Chrome or Edge, or type your request."); return; }
+    if (voiceModeRef.current) {
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
+      recognition.current?.stop();
+      setListening(false);
+      return;
+    }
     setError("");
     stopSpeaking();
-    try {
-      const instance = new SpeechRecognition();
-      recognition.current = instance;
-      instance.lang = "en-US";
-      instance.continuous = false;
-      instance.interimResults = false;
-      instance.onstart = () => setListening(true);
-      instance.onresult = (event: any) => {
-        const transcript = Array.from(event.results).map((item: any) => item[0]?.transcript || "").join(" ").trim();
-        if (transcript) void send(transcript);
-      };
-      instance.onerror = (event: any) => {
-        setListening(false);
-        setError(event.error === "not-allowed" ? "Allow microphone access in your browser settings." : "I couldn't hear that clearly. Try again or type your request.");
-      };
-      instance.onend = () => setListening(false);
-      instance.start();
-    } catch { setError("Could not start the microphone. Check browser permission and try again."); setListening(false); }
+    voiceModeRef.current = true;
+    setVoiceMode(true);
+    startRecognition();
   }
 
   function submit(event: FormEvent) { event.preventDefault(); void send(question); }
@@ -226,7 +350,7 @@ export default function OmonuxVoiceAssistant() {
     <style>{`@keyframes af-orbit{to{transform:rotate(360deg)}} @media(prefers-reduced-motion:reduce){.af-assist-orb{animation:none!important}}`}</style>
     <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 14 }}>
       <div className="af-assist-orb" aria-hidden="true" style={{ width: 54, height: 54, borderRadius: "50%", border: "2px solid #d7a94d", display: "grid", placeItems: "center", color: "#f6ca70", animation: busy || listening || speaking ? "af-orbit 2s linear infinite" : "none", flex: "0 0 auto" }}><Mic size={24}/></div>
-      <div style={{ flex: 1 }}><strong style={{ color: "#f6ca70", fontSize: 18 }}>AgentForge · Voice Assistant</strong><div aria-live="polite" style={{ color: "#a9b2c5", fontSize: 13, marginTop: 4 }}>{busy ? "Working on your request…" : listening ? "Listening…" : speaking ? "Speaking…" : "Talk or type. I’ll show you before I start a paper-trading action."}</div></div>
+      <div style={{ flex: 1 }}><strong style={{ color: "#f6ca70", fontSize: 18 }}>AgentForge · Voice Assistant</strong><div aria-live="polite" style={{ color: "#a9b2c5", fontSize: 13, marginTop: 4 }}>{busy ? "Working on your request…" : listening ? "Listening… speak naturally." : speaking ? "Speaking…" : voiceMode ? "Voice conversation is on · waiting for you to speak." : "Talk or type. Start voice conversation for hands-free back-and-forth."}</div></div>
       <button type="button" className="secondary" onClick={() => { setMuted(value => !value); if (!muted) stopSpeaking(); }} aria-label={muted ? "Enable spoken replies" : "Mute spoken replies"}>{muted ? <VolumeX size={17}/> : <Volume2 size={17}/>}</button>
     </div>
     <div ref={conversationRef} aria-live="polite" style={{ maxHeight: 290, overflowY: "auto", padding: "12px 14px", borderRadius: 12, background: "rgba(5,9,18,.55)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -236,11 +360,11 @@ export default function OmonuxVoiceAssistant() {
     {pendingAction && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}><span style={{ flex: "1 1 220px", color: "#f6ca70", fontSize: 13 }}>This action needs your confirmation.</span><button type="button" className="primary" disabled={busy} onClick={() => void send(pendingAction, true)}><Check size={15}/> Confirm paper action</button><button type="button" className="secondary" onClick={() => { setPendingAction(null); setTurns(previous => [...previous, { role: "assistant", text: "Cancelled. No change was made." }]); }}>Cancel</button></div>}
     {error && <p role="alert" style={{ color: "#ffb4a8", marginBottom: 0 }}>{error}</p>}
     <form onSubmit={submit} style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-      <button type="button" className={listening ? "primary" : "secondary"} style={listening ? { background: "#a73543", borderColor: "#d45d6b" } : undefined} onClick={listen} disabled={busy} aria-label={listening ? "Stop listening" : "Speak to AgentForge"}>{listening ? <MicOff size={16}/> : <Mic size={16}/>} {listening ? "Stop" : "Talk"}</button>
+      <button type="button" className={voiceMode ? "primary" : "secondary"} style={voiceMode ? { background: "#a73543", borderColor: "#d45d6b" } : undefined} onClick={listen} disabled={busy && !voiceMode} aria-label={voiceMode ? "Pause voice conversation" : "Start voice conversation"}>{voiceMode ? <MicOff size={16}/> : <Mic size={16}/>} {voiceMode ? "Pause voice" : "Start voice conversation"}</button>
       <input aria-label="Ask AgentForge" placeholder="Ask, create a draft, add a lead, or run a task…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
       <button type="submit" className="primary" disabled={busy || !question.trim()}><Send size={15}/> Send</button>
       <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button>
     </form>
-    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Voice uses your browser’s speech features. I can read workspace data, create content drafts and CRM records, save workflow drafts, and run AgentForge tasks. Paper actions need confirmation. I do not publish, send external messages, run server shell commands, or place live trades.</small>
+    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Hands-free mode listens, sends your request to AgentForge, speaks the reply, then listens again until you pause it. Keep this tab open and allow microphone access. Voice uses your browser’s speech services. Paper actions still require your confirmation; live trading and external publishing remain disabled.</small>
   </section>;
 }
