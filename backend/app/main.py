@@ -615,7 +615,7 @@ def is_sales_activity_request(message: str) -> bool:
  q = re.sub(r"\s+", " ", (message or "").lower()).strip()
  sales_term = bool(re.search(r"\b(sales?|orders?|revenue|transactions?)\b", q))
  asks_status = bool(re.search(
-  r"\b(check|show|report|review|how many|any|have we|did we|made|received|got|list|today|this week|this month)\\b", q
+  r"\b(check|show|report|review|how many|any|have we|did we|made|received|got|list|today|this week|this month)\b", q
  ))
  return sales_term and asks_status
 
