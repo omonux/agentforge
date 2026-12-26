@@ -1643,7 +1643,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
    "confirmed_payment_count": payment_summary.get("payment_count"),
    "payment_totals_by_currency": payment_summary.get("totals_by_currency",{}),
    "payment_environment": payment_summary.get("environment"),
-   "confirmed_sales_tracking": "not_verified",
+   "confirmed_sales_tracking": "payments_verified_orders_unverified" if paystack_connected else "not_connected",
    "confirmed_sales_count": None,
    "orders_tracking": "connected" if order_count is not None else "not_connected",
    "orders_count": order_count,
@@ -1659,7 +1659,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
     + (f"Explicit order IDs were found for {order_count} order(s)." if order_count is not None else "No linked order IDs were available, so order totals remain unknown.")
    )
   else:
-   payment_text = payment_summary.get("message") or "Paystack merchant payment tracking is not connected."
+   payment_text = "This AgentForge workspace does not currently expose a verified business order ledger; confirmed sales and order totals cannot be reported until Paystack merchant payments are connected and linked to orders. " + (payment_summary.get("message") or "Paystack merchant payment tracking is not connected.")
   text = (
    f"Read-only sales activity check complete: {lead_total} CRM lead(s), including {won_leads} marked won, "
    f"and {inquiry_total} customer inquiry/inquiries are recorded. "
