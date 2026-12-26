@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -593,3 +594,9 @@ async def get_merchant_sales_summary(max_pages: int = 10):
         "coverage": "latest successful merchant transactions retained in the local ledger; up to 1,000 records refreshed per request",
         "message": "Paystack successful transactions were retrieved using the authenticated merchant API. These are confirmed payments, not automatically verified fulfilment or product orders.",
     }
+
+
+@router.get("/merchant-sales")
+async def merchant_sales_ledger():
+    """Refresh and return read-only successful Paystack merchant transactions."""
+    return await get_merchant_sales_summary()
