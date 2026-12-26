@@ -140,12 +140,12 @@ export default function OmonuxVoiceAssistant() {
       return;
     }
     stopSpeaking();
-    const normalized = text.replace(/\\s+/g, " ").trim();
+    const normalized = text.replace(/\s+/g, " ").trim();
     const sentences = normalized.match(/[^.!?]+[.!?]?/g) || [normalized];
     const chunks: string[] = [];
     for (const sentence of sentences) {
       let part = "";
-      for (const word of sentence.trim().split(/\\s+/)) {
+      for (const word of sentence.trim().split(/\s+/)) {
         if ((part + " " + word).trim().length > 190 && part) {
           chunks.push(part);
           part = word;
