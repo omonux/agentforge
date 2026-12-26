@@ -83,6 +83,7 @@ function formatReport(reply: AssistantReply, prompt: string): string {
 }
 
 export default function OmonuxVoiceAssistant() {
+  const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([{ role: "assistant", text: GREETING }]);
   const [busy, setBusy] = useState(false);
@@ -346,7 +347,24 @@ export default function OmonuxVoiceAssistant() {
 
   function submit(event: FormEvent) { event.preventDefault(); void send(question); }
 
-  return <section aria-label="AgentForge voice assistant" style={{ padding: 20, border: "1px solid rgba(196,155,73,.35)", borderRadius: 18, margin: "20px 0", background: "linear-gradient(120deg,rgba(19,27,48,.95),rgba(9,13,27,.95))", color: "#e5e7eb" }}>
+  function togglePanel() {
+    if (open) {
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
+      recognition.current?.stop();
+      setListening(false);
+      stopSpeaking();
+    }
+    setOpen(value => !value);
+  }
+
+  return <>
+    <button type="button" onClick={togglePanel} aria-label={open ? "Close AgentForge voice assistant" : "Open AgentForge voice assistant"} aria-expanded={open}
+      style={{ position: "fixed", right: 26, bottom: 98, zIndex: 120, display: "inline-flex", alignItems: "center", gap: 8, padding: "11px 16px", borderRadius: 14, border: "1px solid rgba(215,169,77,.7)", background: "linear-gradient(120deg,#243047,#101827)", color: "#f6ca70", fontWeight: 700, fontSize: 12, cursor: "pointer", boxShadow: "0 12px 35px rgba(0,0,0,.45)" }}>
+      {open ? "Close voice" : "🎙 Voice"}
+    </button>
+    {open && <section aria-label="AgentForge voice assistant" style={{ position: "fixed", right: 26, bottom: 158, zIndex: 119, width: "min(440px,calc(100vw - 28px))", maxHeight: "min(680px,calc(100dvh - 180px))", overflowY: "auto", padding: 20, border: "1px solid rgba(196,155,73,.45)", borderRadius: 18, margin: 0, background: "linear-gradient(120deg,rgba(19,27,48,.98),rgba(9,13,27,.98))", color: "#e5e7eb", boxShadow: "0 24px 90px rgba(0,0,0,.65)" }}>
     <style>{`@keyframes af-orbit{to{transform:rotate(360deg)}} @media(prefers-reduced-motion:reduce){.af-assist-orb{animation:none!important}}`}</style>
     <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 14 }}>
       <div className="af-assist-orb" aria-hidden="true" style={{ width: 54, height: 54, borderRadius: "50%", border: "2px solid #d7a94d", display: "grid", placeItems: "center", color: "#f6ca70", animation: busy || listening || speaking ? "af-orbit 2s linear infinite" : "none", flex: "0 0 auto" }}><Mic size={24}/></div>
@@ -366,5 +384,6 @@ export default function OmonuxVoiceAssistant() {
       <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button>
     </form>
     <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Hands-free mode listens, sends your request to AgentForge, speaks the reply, then listens again until you pause it. Keep this tab open and allow microphone access. Voice uses your browser’s speech services. Paper actions still require your confirmation; live trading and external publishing remain disabled.</small>
-  </section>;
+    </section>}
+  </>;
 }
