@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS mt5_demo_orders (
   ('RESERVED','SUBMITTING','UNKNOWN','ACKNOWLEDGED','REJECTED','RECONCILED')),
  created_at timestamptz NOT NULL DEFAULT now(),
  updated_at timestamptz NOT NULL DEFAULT now(),
+ broker_ticket text,
+ broker_order_ticket text,
+ reconciled_at timestamptz,
  UNIQUE(account_id,signal_id)
 );
 CREATE TABLE IF NOT EXISTS mt5_demo_daily_equity (
@@ -59,6 +62,10 @@ class NeonDemoJournal:
     def initialize(self):
         with self._connection() as conn:
             conn.execute(SCHEMA, prepare=False)
+            # Upgrade databases created by earlier AgentForge versions.
+            conn.execute("ALTER TABLE mt5_demo_orders ADD COLUMN IF NOT EXISTS broker_ticket text")
+            conn.execute("ALTER TABLE mt5_demo_orders ADD COLUMN IF NOT EXISTS broker_order_ticket text")
+            conn.execute("ALTER TABLE mt5_demo_orders ADD COLUMN IF NOT EXISTS reconciled_at timestamptz")
 
     def is_halted(self, account_id: str) -> bool:
         with self._connection() as conn:
@@ -107,14 +114,32 @@ class NeonDemoJournal:
         allowed = {("RESERVED","SUBMITTING"),("RESERVED","REJECTED"),
                    ("SUBMITTING","REJECTED"),
                    ("SUBMITTING","UNKNOWN"),("SUBMITTING","ACKNOWLEDGED"),
-                   ("UNKNOWN","RECONCILED"),("ACKNOWLEDGED","RECONCILED")}
+                   ("UNKNOWN","ACKNOWLEDGED"),("UNKNOWN","RECONCILED"),
+                   ("ACKNOWLEDGED","RECONCILED")}
         if (expected,target) not in allowed:
             raise ValueError("Invalid journal transition")
         with self._connection() as conn:
-            result = conn.execute("""UPDATE mt5_demo_orders SET status=%s,updated_at=now()
-              WHERE idempotency_key=%s AND status=%s""", (target,key,expected))
+            result = conn.execute("""UPDATE mt5_demo_orders SET status=%s,updated_at=now(),
+              reconciled_at=CASE WHEN %s='RECONCILED' THEN now() ELSE reconciled_at END
+              WHERE idempotency_key=%s AND status=%s""", (target,target,key,expected))
             if result.rowcount != 1:
                 raise DurableJournalUnavailable("Order state uncertain; reconcile first")
+
+    def record_broker_ticket(self, key: str, ticket: str,
+                             order_ticket: str | None = None) -> None:
+        """Persist broker identity before acknowledging a submitted demo order."""
+        if not isinstance(ticket, str) or not ticket.isdigit() or not (1 <= len(ticket) <= 20):
+            raise ValueError("Invalid broker position ticket")
+        if order_ticket is not None and (not isinstance(order_ticket, str)
+                or not order_ticket.isdigit() or not (1 <= len(order_ticket) <= 20)):
+            raise ValueError("Invalid broker order ticket")
+        with self._connection() as conn:
+            result = conn.execute("""UPDATE mt5_demo_orders
+                SET broker_ticket=%s,broker_order_ticket=%s,updated_at=now()
+                WHERE idempotency_key=%s AND status='SUBMITTING'""",
+                (ticket,order_ticket,key))
+            if result.rowcount != 1:
+                raise DurableJournalUnavailable("Cannot persist broker ticket for this order state")
 
     def safety_snapshot(self, account_id: str) -> dict:
         """Read-only, account-scoped controls and unresolved-order counts."""
@@ -185,10 +210,11 @@ class NeonDemoJournal:
         if not account_id:
             raise ValueError("Account required")
         with self._connection() as conn:
-            rows = conn.execute("""SELECT idempotency_key,signal_id,status,created_at,updated_at
-                FROM mt5_demo_orders WHERE account_id=%s
+            rows = conn.execute("""SELECT idempotency_key,signal_id,status,created_at,updated_at,
+                broker_ticket,broker_order_ticket FROM mt5_demo_orders WHERE account_id=%s
                 AND status IN ('RESERVED','SUBMITTING','UNKNOWN','ACKNOWLEDGED')
                 ORDER BY created_at LIMIT 100""", (account_id,)).fetchall()
         return [{"idempotency_key":str(r[0]),"signal_id":r[1],
                  "status":r[2],"created_at":r[3].isoformat(),
-                 "updated_at":r[4].isoformat()} for r in rows]
+                 "updated_at":r[4].isoformat(),
+                 "broker_ticket":r[5],"broker_order_ticket":r[6]} for r in rows]
