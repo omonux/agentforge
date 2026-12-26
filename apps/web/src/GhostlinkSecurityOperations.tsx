@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity, AlertTriangle, BookOpenCheck, CheckCircle2, ClipboardCheck, Copy, Download, ExternalLink, FileSearch, LoaderCircle, LockKeyhole, RefreshCw, ShieldAlert, ShieldCheck, Wifi } from "lucide-react";
+import { Activity, AlertTriangle, BookOpenCheck, CheckCircle2, Copy, Download, ExternalLink, LoaderCircle, LockKeyhole, RefreshCw, ShieldAlert, ShieldCheck, Wifi } from "lucide-react";
 import { API, apiFetch } from "./api";
 import "./ghostlink-security.css";
 
