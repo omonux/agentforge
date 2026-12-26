@@ -261,7 +261,9 @@ export default function OmonuxVoiceAssistant() {
       setTurns(previous => [...previous, { role: "assistant", text: message }]);
       speak(message);
     } finally {
+      busyRef.current = false;
       setBusy(false);
+      if (voiceModeRef.current && !speakingRef.current) scheduleNextListeningTurn();
     }
   }
 
@@ -288,7 +290,17 @@ export default function OmonuxVoiceAssistant() {
         for (let i = event.resultIndex; i < event.results.length; i++) {
           if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || "";
         }
-        if (transcript.trim()) void send(transcript.trim());
+        if (!transcript.trim()) return;
+        if (/^(stop listening|pause voice|end voice conversation)$/i.test(transcript.trim())) {
+          voiceModeRef.current = false;
+          setVoiceMode(false);
+          recognition.current?.stop();
+          setListening(false);
+          setTurns(previous => [...previous, { role: "user", text: transcript.trim() }, { role: "assistant", text: "Voice conversation paused." }]);
+          setLastReply("Voice conversation paused.");
+          return;
+        }
+        void send(transcript.trim());
       };
       instance.onerror = (event: any) => {
         setListening(false);
