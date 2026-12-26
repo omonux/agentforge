@@ -1605,69 +1605,69 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   recent = get_leads()[:20]
   detail = "; ".join(f"{item.get('name','Lead')} — {item.get('stage','new')}" for item in recent)
   return {"kind":"result","message":message or (f"Recent leads: {detail}" if recent else "There are no saved CRM leads yet."),"data":{"leads":recent}}
-if tool == "sales_activity":
-   # Leads and customer inquiries are pipeline signals, not confirmed sales.
-   lead_counts = {row["stage"]: int(row["n"]) for row in rows("SELECT stage, COUNT(*) AS n FROM leads GROUP BY stage")}
-   inquiry_counts = {}
-   inquiry_total = 0
-   try:
-    from . import commerce_agent
-    commerce_agent.ensure_tables()
-    with commerce_agent.commerce_db() as conn:
-     inquiry_rows = conn.execute("SELECT status, COUNT(*) AS n FROM commerce_inquiries GROUP BY status").fetchall()
-    inquiry_counts = {row["status"]: int(row["n"]) for row in inquiry_rows}
-    inquiry_total = sum(inquiry_counts.values())
-   except Exception as exc:
-    logger.warning("Sales activity inquiry summary unavailable: %s", type(exc).__name__)
-   payment_summary = {"status":"not_connected","provider":"paystack","payment_count":None,"order_count":None,"totals_by_currency":{}}
-   try:
-    from .billing import get_merchant_sales_summary
-    payment_summary = await get_merchant_sales_summary()
-   except HTTPException as exc:
-    payment_summary = {"status":"verification_unavailable","provider":"paystack","payment_count":None,"order_count":None,"totals_by_currency":{},"message":str(exc.detail)}
-   except Exception as exc:
-    logger.warning("Paystack merchant ledger unavailable: %s", type(exc).__name__)
-    payment_summary = {"status":"verification_unavailable","provider":"paystack","payment_count":None,"order_count":None,"totals_by_currency":{},"message":"The Paystack ledger could not be queried. No payment totals are being reported."}
-   lead_total = sum(lead_counts.values())
-   won_leads = lead_counts.get("won", 0)
-   paystack_connected = payment_summary.get("status") == "connected"
-   order_count = payment_summary.get("order_count")
-   report = {
-    "crm_leads_total": lead_total,
-    "crm_leads_by_stage": lead_counts,
-    "crm_won_leads": won_leads,
-    "customer_inquiries_total": inquiry_total,
-    "customer_inquiries_by_status": inquiry_counts,
-    "payment_provider": "paystack",
-    "payment_tracking": payment_summary.get("status","not_connected"),
-    "confirmed_payment_count": payment_summary.get("payment_count"),
-    "payment_totals_by_currency": payment_summary.get("totals_by_currency",{}),
-    "payment_environment": payment_summary.get("environment"),
-    "confirmed_sales_tracking": "not_verified",
-    "confirmed_sales_count": None,
-    "orders_tracking": "connected" if order_count is not None else "not_connected",
-    "orders_count": order_count,
-    "payment_ledger_coverage": payment_summary.get("coverage"),
-    "payment_ledger_message": payment_summary.get("message"),
-   }
-   if paystack_connected:
-    totals = ", ".join(f"{currency} {amount:,.2f}" for currency,amount in report["payment_totals_by_currency"].items()) or "no successful payments found"
-    payment_text = (
-     f"Paystack reports {payment_summary.get('payment_count',0)} successful merchant payment transaction(s) "
-     f"({totals}) in the {payment_summary.get('environment','unknown')} environment. "
-     "These are verified payments, not proof of fulfilment or distinct product orders. "
-     + (f"Explicit order IDs were found for {order_count} order(s)." if order_count is not None else "No linked order IDs were available, so order totals remain unknown.")
-    )
-   else:
-    payment_text = payment_summary.get("message") or "Paystack merchant payment tracking is not connected."
-   text = (
-    f"Read-only sales activity check complete: {lead_total} CRM lead(s), including {won_leads} marked won, "
-    f"and {inquiry_total} customer inquiry/inquiries are recorded. "
-    "A won CRM lead or customer inquiry is not proof of a paid sale. "
-    + payment_text + " No customer, order or payment records were changed by this report."
+ if tool == "sales_activity":
+  # Leads and customer inquiries are pipeline signals, not confirmed sales.
+  lead_counts = {row["stage"]: int(row["n"]) for row in rows("SELECT stage, COUNT(*) AS n FROM leads GROUP BY stage")}
+  inquiry_counts = {}
+  inquiry_total = 0
+  try:
+   from . import commerce_agent
+   commerce_agent.ensure_tables()
+   with commerce_agent.commerce_db() as conn:
+    inquiry_rows = conn.execute("SELECT status, COUNT(*) AS n FROM commerce_inquiries GROUP BY status").fetchall()
+   inquiry_counts = {row["status"]: int(row["n"]) for row in inquiry_rows}
+   inquiry_total = sum(inquiry_counts.values())
+  except Exception as exc:
+   logger.warning("Sales activity inquiry summary unavailable: %s", type(exc).__name__)
+  payment_summary = {"status":"not_connected","provider":"paystack","payment_count":None,"order_count":None,"totals_by_currency":{}}
+  try:
+   from .billing import get_merchant_sales_summary
+   payment_summary = await get_merchant_sales_summary()
+  except HTTPException as exc:
+   payment_summary = {"status":"verification_unavailable","provider":"paystack","payment_count":None,"order_count":None,"totals_by_currency":{},"message":str(exc.detail)}
+  except Exception as exc:
+   logger.warning("Paystack merchant ledger unavailable: %s", type(exc).__name__)
+   payment_summary = {"status":"verification_unavailable","provider":"paystack","payment_count":None,"order_count":None,"totals_by_currency":{},"message":"The Paystack ledger could not be queried. No payment totals are being reported."}
+  lead_total = sum(lead_counts.values())
+  won_leads = lead_counts.get("won", 0)
+  paystack_connected = payment_summary.get("status") == "connected"
+  order_count = payment_summary.get("order_count")
+  report = {
+   "crm_leads_total": lead_total,
+   "crm_leads_by_stage": lead_counts,
+   "crm_won_leads": won_leads,
+   "customer_inquiries_total": inquiry_total,
+   "customer_inquiries_by_status": inquiry_counts,
+   "payment_provider": "paystack",
+   "payment_tracking": payment_summary.get("status","not_connected"),
+   "confirmed_payment_count": payment_summary.get("payment_count"),
+   "payment_totals_by_currency": payment_summary.get("totals_by_currency",{}),
+   "payment_environment": payment_summary.get("environment"),
+   "confirmed_sales_tracking": "not_verified",
+   "confirmed_sales_count": None,
+   "orders_tracking": "connected" if order_count is not None else "not_connected",
+   "orders_count": order_count,
+   "payment_ledger_coverage": payment_summary.get("coverage"),
+   "payment_ledger_message": payment_summary.get("message"),
+  }
+  if paystack_connected:
+   totals = ", ".join(f"{currency} {amount:,.2f}" for currency,amount in report["payment_totals_by_currency"].items()) or "no successful payments found"
+   payment_text = (
+    f"Paystack reports {payment_summary.get('payment_count',0)} successful merchant payment transaction(s) "
+    f"({totals}) in the {payment_summary.get('environment','unknown')} environment. "
+    "These are verified payments, not proof of fulfilment or distinct product orders. "
+    + (f"Explicit order IDs were found for {order_count} order(s)." if order_count is not None else "No linked order IDs were available, so order totals remain unknown.")
    )
-   return {"kind":"result","message":message or text,"data":{"sales_activity":report}}
-  
+  else:
+   payment_text = payment_summary.get("message") or "Paystack merchant payment tracking is not connected."
+  text = (
+   f"Read-only sales activity check complete: {lead_total} CRM lead(s), including {won_leads} marked won, "
+   f"and {inquiry_total} customer inquiry/inquiries are recorded. "
+   "A won CRM lead or customer inquiry is not proof of a paid sale. "
+   + payment_text + " No customer, order or payment records were changed by this report."
+  )
+  return {"kind":"result","message":message or text,"data":{"sales_activity":report}}
+ 
  if tool == "list_content":
   recent = get_content()[:20]
   detail = "; ".join(f"{item.get('title','Draft')} — {item.get('channel','other')} ({item.get('status','draft')})" for item in recent)
