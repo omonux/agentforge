@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -467,3 +468,135 @@ async def opay_webhook(request: Request):
     elif verified.get("status") in ("FAIL", "CLOSE"):
         _mark_payment(reference, "opay", "failed", str(verified.get("orderNo") or ""))
     return {"received": True}
+
+
+async def get_merchant_sales_summary(max_pages: int = 10):
+    """Read and persist the latest successful Paystack merchant transactions.
+
+    This is a read-only provider query. A payment is counted only when Paystack's
+    authenticated transaction-list API reports status=success. Transactions are
+    not treated as orders unless provider metadata contains an explicit order ID.
+    """
+    init_billing_db()
+    secret = secret_or_env("paystack_secret_key", "PAYSTACK_SECRET_KEY").strip()
+    if not secret:
+        return {
+            "status": "not_connected",
+            "provider": "paystack",
+            "environment": None,
+            "payment_count": None,
+            "order_count": None,
+            "totals_by_currency": {},
+            "records_scanned": 0,
+            "complete": False,
+            "message": "Paystack secret key is not configured in Connect API.",
+        }
+
+    environment = "test" if secret.startswith("sk_test_") else "live" if secret.startswith("sk_live_") else "unknown"
+    if environment == "unknown":
+        return {
+            "status": "invalid_configuration",
+            "provider": "paystack",
+            "environment": environment,
+            "payment_count": None,
+            "order_count": None,
+            "totals_by_currency": {},
+            "records_scanned": 0,
+            "complete": False,
+            "message": "The configured Paystack key prefix is not recognized. Check the key in Connect API.",
+        }
+
+    with _db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS merchant_sales_ledger(
+            reference TEXT PRIMARY KEY, provider_transaction_id TEXT, customer_email TEXT,
+            amount_minor BIGINT NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL,
+            paid_at TEXT, channel TEXT, order_id TEXT, environment TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_merchant_sales_paid_at ON merchant_sales_ledger(paid_at)")
+
+    scanned = 0
+    complete = False
+    try:
+        async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
+            for page in range(1, max(1, min(int(max_pages), 10)) + 1):
+                response = await client.get(
+                    "https://api.paystack.co/transaction",
+                    headers={"Authorization": "Bearer " + secret},
+                    params={"perPage": 100, "page": page, "status": "success"},
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, dict) or payload.get("status") is not True or not isinstance(payload.get("data"), list):
+                    raise HTTPException(502, "Paystack returned an invalid transaction-list response.")
+                transactions = payload["data"]
+                now = _now()
+                with _db() as conn:
+                    for item in transactions:
+                        if not isinstance(item, dict) or item.get("status") != "success":
+                            continue
+                        reference = str(item.get("reference") or "").strip()
+                        try:
+                            amount_minor = int(item.get("amount"))
+                        except (TypeError, ValueError):
+                            continue
+                        currency = str(item.get("currency") or "").upper().strip()
+                        if not reference or len(reference) > 100 or amount_minor < 0 or not re.fullmatch(r"[A-Z]{3}", currency):
+                            continue
+                        customer = item.get("customer") if isinstance(item.get("customer"), dict) else {}
+                        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                        order_id = metadata.get("order_id") or metadata.get("orderId")
+                        conn.execute("""INSERT INTO merchant_sales_ledger
+                            (reference,provider_transaction_id,customer_email,amount_minor,currency,status,
+                             paid_at,channel,order_id,environment,updated_at)
+                            VALUES(?,?,?,?,?,'success',?,?,?,?,?)
+                            ON CONFLICT(reference) DO UPDATE SET
+                             provider_transaction_id=excluded.provider_transaction_id,
+                             customer_email=excluded.customer_email,amount_minor=excluded.amount_minor,
+                             currency=excluded.currency,status='success',paid_at=excluded.paid_at,
+                             channel=excluded.channel,order_id=excluded.order_id,
+                             environment=excluded.environment,updated_at=excluded.updated_at""",
+                            (reference, str(item.get("id") or "") or None,
+                             str(customer.get("email") or "")[:254] or None, amount_minor, currency,
+                             str(item.get("paid_at") or item.get("created_at") or "") or None,
+                             str(item.get("channel") or "")[:40] or None,
+                             str(order_id)[:120] if order_id is not None else None,
+                             environment, now))
+                scanned += len(transactions)
+                if len(transactions) < 100:
+                    complete = True
+                    break
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, "Could not retrieve verified Paystack transactions. Check the merchant API connection and try again.") from exc
+
+    with _db() as conn:
+        rows = conn.execute("""SELECT amount_minor,currency,order_id,environment
+            FROM merchant_sales_ledger WHERE status='success' AND environment=?""", (environment,)).fetchall()
+    totals = {}
+    order_ids = set()
+    for row in rows:
+        currency = str(row["currency"])
+        totals[currency] = totals.get(currency, 0) + int(row["amount_minor"])
+        if row["order_id"]:
+            order_ids.add(str(row["order_id"]))
+    return {
+        "status": "connected",
+        "provider": "paystack",
+        "environment": environment,
+        "payment_count": len(rows),
+        "order_count": len(order_ids) if order_ids else None,
+        "totals_minor_by_currency": totals,
+        "totals_by_currency": {currency: round(amount / 100, 2) for currency, amount in totals.items()},
+        "records_scanned_this_refresh": scanned,
+        "complete": complete,
+        "coverage": "latest successful merchant transactions retained in the local ledger; up to 1,000 records refreshed per request",
+        "message": "Paystack successful transactions were retrieved using the authenticated merchant API. These are confirmed payments, not automatically verified fulfilment or product orders.",
+    }
+
+
+@router.get("/merchant-sales")
+async def merchant_sales_ledger():
+    """Refresh and return read-only successful Paystack merchant transactions."""
+    return await get_merchant_sales_summary()
