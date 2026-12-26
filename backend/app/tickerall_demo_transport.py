@@ -17,6 +17,12 @@ SYMBOL = re.compile(r"^[A-Za-z0-9_.-]{3,40}$")
 class BrokerUnavailable(RuntimeError):
     pass
 
+class OrderNotSent(BrokerUnavailable):
+    """Failed before the order request was made, so no order can exist."""
+
+class InvalidOrder(OrderNotSent, ValueError):
+    """Order arguments rejected before any order request."""
+
 def _headers(idempotency_key: str | None = None) -> dict[str, str]:
     key = os.getenv("TICKERALL_API_KEY")
     if not key:
@@ -73,43 +79,48 @@ async def submit_demo_market_order(account_id: str, *, symbol: str,
     This primitive is not exposed as an HTTP endpoint or scheduled worker.
     No caller may omit both broker-native protective levels.
     """
-    import math
-    if os.getenv("TICKERALL_DEMO_EXECUTION_TRANSPORT") != "enabled":
-        raise BrokerUnavailable("Demo execution transport not authorized")
-    _id(account_id)
-    if not SYMBOL.fullmatch(symbol):
-        raise ValueError("Invalid broker symbol")
-    if side not in ("BUY", "SELL"):
-        raise ValueError("Invalid side")
-    if not isinstance(volume, (float, int)) or isinstance(volume, bool) or not math.isfinite(volume) or not (0 < volume <= 1):
-        raise ValueError("Invalid demo lot volume")
-    for name, price in (("stop loss", stop_loss), ("take profit", take_profit)):
-        if isinstance(price, bool) or not isinstance(price, (float, int)) or not math.isfinite(price) or price <= 0:
-            raise ValueError(f"Valid broker-enforced {name} required")
     try:
-        uuid.UUID(idempotency_key)
-    except (ValueError, TypeError, AttributeError):
-        raise ValueError("Invalid idempotency key") from None
-    account = await get_demo_account(account_id)
-    roster = await _request("GET", "/v1/accounts")
-    if not isinstance(roster, list):
-        raise BrokerUnavailable("Broker roster unavailable")
-    row = next((x for x in roster if isinstance(x, dict) and x.get("id") == account_id), None)
-    if (not row or row.get("isDemo") is not True or
-            str(row.get("broker", "")).lower() != "mt5" or
-            str(account.get("broker", "")).lower() != "mt5" or
-            row.get("hot") is not True or
-            str(row.get("status", "")).lower() not in ("online", "connected") or
-            str(account.get("status", "")).lower() != "online"):
-        raise BrokerUnavailable("MT5 demo account and hot session unverified")
-    before = await _request("GET", f"/v1/accounts/{account_id}/positions")
-    positions = before if isinstance(before, list) else before.get("positions")
-    if not isinstance(positions, list) or len(positions) != 0:
-        raise BrokerUnavailable("Account must be flat and position roster verified before entry")
-    pending = await _request("GET", f"/v1/accounts/{account_id}/orders")
-    orders = pending.get("orders") if isinstance(pending, dict) else None
-    if not isinstance(orders, list) or orders:
-        raise BrokerUnavailable("Pending orders must be verified empty before entry")
+        import math
+        if os.getenv("TICKERALL_DEMO_EXECUTION_TRANSPORT") != "enabled":
+            raise BrokerUnavailable("Demo execution transport not authorized")
+        _id(account_id)
+        if not SYMBOL.fullmatch(symbol):
+            raise ValueError("Invalid broker symbol")
+        if side not in ("BUY", "SELL"):
+            raise ValueError("Invalid side")
+        if not isinstance(volume, (float, int)) or isinstance(volume, bool) or not math.isfinite(volume) or not (0 < volume <= 1):
+            raise ValueError("Invalid demo lot volume")
+        for name, price in (("stop loss", stop_loss), ("take profit", take_profit)):
+            if isinstance(price, bool) or not isinstance(price, (float, int)) or not math.isfinite(price) or price <= 0:
+                raise ValueError(f"Valid broker-enforced {name} required")
+        try:
+            uuid.UUID(idempotency_key)
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("Invalid idempotency key") from None
+        account = await get_demo_account(account_id)
+        roster = await _request("GET", "/v1/accounts")
+        if not isinstance(roster, list):
+            raise BrokerUnavailable("Broker roster unavailable")
+        row = next((x for x in roster if isinstance(x, dict) and x.get("id") == account_id), None)
+        if (not row or row.get("isDemo") is not True or
+                str(row.get("broker", "")).lower() != "mt5" or
+                str(account.get("broker", "")).lower() != "mt5" or
+                row.get("hot") is not True or
+                str(row.get("status", "")).lower() not in ("online", "connected") or
+                str(account.get("status", "")).lower() != "online"):
+            raise BrokerUnavailable("MT5 demo account and hot session unverified")
+        before = await _request("GET", f"/v1/accounts/{account_id}/positions")
+        positions = before if isinstance(before, list) else before.get("positions")
+        if not isinstance(positions, list) or len(positions) != 0:
+            raise BrokerUnavailable("Account must be flat and position roster verified before entry")
+        pending = await _request("GET", f"/v1/accounts/{account_id}/orders")
+        orders = pending.get("orders") if isinstance(pending, dict) else None
+        if not isinstance(orders, list) or orders:
+            raise BrokerUnavailable("Pending orders must be verified empty before entry")
+    except Exception as exc:
+        # Everything above is validation and read-only calls.
+        kind = InvalidOrder if isinstance(exc, ValueError) else OrderNotSent
+        raise kind(str(exc)) from exc
     payload = {"type": "market", "symbol": symbol, "side": side,
                "volume": volume, "stopLoss": stop_loss,
                "takeProfit": take_profit, "comment": "AgentForge-demo"}

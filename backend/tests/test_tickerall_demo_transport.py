@@ -107,3 +107,10 @@ def test_protected_order_confirms_volume_and_stops(monkeypatch):
     result = submit_protected_order()
     assert result['confirmed_open'] is True
     assert sum(method == 'POST' for method, path in requests) == 1
+
+
+def test_failure_after_order_request_is_not_reported_as_unsent(monkeypatch):
+    install_order_broker(monkeypatch, position_volume=0.02)
+    with pytest.raises(broker.BrokerUnavailable) as caught:
+        submit_protected_order()
+    assert not isinstance(caught.value, broker.OrderNotSent)

@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 import pytest
 from app import forex_demo_coordinator as coordinator
-from app.tickerall_demo_transport import BrokerUnavailable
+from app.tickerall_demo_transport import BrokerUnavailable, OrderNotSent
 from app.forex_demo_risk import RiskRejected
 
 
@@ -82,3 +82,11 @@ def test_invalid_order_does_not_reserve(monkeypatch, changes):
     with pytest.raises(RiskRejected):
         call(journal, submit, **changes)
     assert journal.states == []
+
+
+def test_order_never_sent_is_rejected_not_unknown(monkeypatch):
+    journal = setup(monkeypatch)
+    monkeypatch.delenv("TICKERALL_DEMO_EXECUTION_TRANSPORT", raising=False)
+    with pytest.raises(OrderNotSent, match="not authorized"):
+        call(journal, None, account_id="demo12345")
+    assert [s[2] for s in journal.states] == ["SUBMITTING", "REJECTED"]
