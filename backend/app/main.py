@@ -610,6 +610,16 @@ def is_workspace_read_sequence_request(message: str) -> bool:
  return workspace_requested and tasks_requested
 
 
+def is_sales_activity_request(message: str) -> bool:
+ """Recognize read-only questions about actual business sales and orders."""
+ q = re.sub(r"\\s+", " ", (message or "").lower()).strip()
+ sales_term = bool(re.search(r"\\b(sales?|orders?|revenue|transactions?)\\b", q))
+ asks_status = bool(re.search(
+  r"\\b(check|show|report|review|how many|any|have we|did we|made|received|got|list|today|this week|this month)\\b", q
+ ))
+ return sales_term and asks_status
+
+
 @app.post("/api/v1/tasks")
 async def create_task(t:Task):
  if t.agent not in AGENTS: raise HTTPException(400,"Unknown agent.")
@@ -630,9 +640,9 @@ async def create_task(t:Task):
    diagnostic_data = operator_result.get("data")
    if diagnostic_data is not None:
     result += "\n\nVerified diagnostic data:\n" + json.dumps(diagnostic_data, ensure_ascii=False, default=str)
-  elif is_workspace_read_sequence_request(t.prompt):
+  elif is_sales_activity_request(t.prompt) or is_workspace_read_sequence_request(t.prompt):
    operator_result = await run_workspace_agent(t.prompt)
-   result = operator_result.get("message", "Workspace inspection returned no message.")
+   result = operator_result.get("message", "Read-only workspace report returned no message.")
    diagnostic_data = operator_result.get("data")
    if diagnostic_data is not None:
     result += "\n\nVerified workspace data:\n" + json.dumps(diagnostic_data, ensure_ascii=False, default=str)
@@ -1295,6 +1305,7 @@ async def _plan_workspace_action(user_message: str) -> dict:
   "list_tasks": "Read recent saved tasks.",
   "list_orchestrations": "Read recent multi-agent plans, specialist task IDs, dependencies and verified statuses.",
   "list_leads": "Read CRM leads.",
+  "sales_activity": "Read aggregate CRM pipeline and customer inquiry counts; report whether confirmed sales/order tracking exists. Never treat leads or inquiries as completed sales.",
   "list_content": "Read saved content drafts.",
   "list_support_tickets": "Read saved support tickets.",
   "admin_overview": "Read the owner admin snapshot from the configured production database; never expose secret values.",
@@ -1321,6 +1332,7 @@ async def _plan_workspace_action(user_message: str) -> dict:
   "Paper trading controls are handled separately by AgentForge's explicit confirmation flow. "
   "Schema: {\"tool\": string, \"message\": string, \"args\": object}. "
   "Allowed tools and argument keys: " + json.dumps(allowed, ensure_ascii=False) + ". For execute_sequence args use {steps:[{tool:string,args:object,message?:string}]}. "
+  "For sales_activity use empty args. "
   "For admin_overview and admin_audit use empty args. "
   "For update_lead use id plus one or more of name, email, company, stage, notes. "
   "For update_support_ticket use id plus one or more of status (open/in_progress/resolved/closed), priority (low/normal/high/urgent), reply_draft. "
@@ -1454,7 +1466,11 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   return _create_agent_orchestration_response(user_message)
  if _forced_plan is None and is_brand_identity_question(user_message):
   return brand_identity_response()
- if _forced_plan is None and is_workspace_read_sequence_request(user_message):
+ if _forced_plan is None and is_sales_activity_request(user_message):
+  # Do not send a sales-status question to a generic model: inspect the real
+  # internal pipeline/inquiry records and state clearly whether paid orders exist.
+  plan = {"tool":"sales_activity","message":"","args":{}}
+ elif _forced_plan is None and is_workspace_read_sequence_request(user_message):
   # Explicit internal workspace reads take precedence over broad freshness
   # words such as "latest" that can otherwise trigger live-web research.
   # Both steps are deterministic and read-only.
@@ -1495,7 +1511,7 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   # treated as executable code or as permission to call arbitrary services.
   sequence_tools = {
    "answer", "workspace_status", "list_tasks", "list_orchestrations",
-   "list_leads", "list_content", "list_support_tickets", "admin_overview",
+   "list_leads", "sales_activity", "list_content", "list_support_tickets", "admin_overview",
    "admin_audit", "update_lead", "update_support_ticket",
    "update_content_draft", "update_workflow_draft", "create_task",
    "create_content_draft", "create_lead", "create_support_ticket",
@@ -1588,6 +1604,42 @@ async def run_workspace_agent(user_message: str, _forced_plan: dict | None = Non
   recent = get_leads()[:20]
   detail = "; ".join(f"{item.get('name','Lead')} — {item.get('stage','new')}" for item in recent)
   return {"kind":"result","message":message or (f"Recent leads: {detail}" if recent else "There are no saved CRM leads yet."),"data":{"leads":recent}}
+
+ if tool == "sales_activity":
+  # Leads and customer inquiries are pipeline signals, not confirmed sales.
+  lead_counts = {row["stage"]: int(row["n"]) for row in rows("SELECT stage, COUNT(*) AS n FROM leads GROUP BY stage")}
+  inquiry_counts = {}
+  inquiry_total = 0
+  try:
+   from . import commerce_agent
+   commerce_agent.ensure_tables()
+   with commerce_agent.commerce_db() as conn:
+    inquiry_rows = conn.execute("SELECT status, COUNT(*) AS n FROM commerce_inquiries GROUP BY status").fetchall()
+   inquiry_counts = {row["status"]: int(row["n"]) for row in inquiry_rows}
+   inquiry_total = sum(inquiry_counts.values())
+  except Exception as exc:
+   logger.warning("Sales activity inquiry summary unavailable: %s", type(exc).__name__)
+  lead_total = sum(lead_counts.values())
+  won_leads = lead_counts.get("won", 0)
+  report = {
+   "crm_leads_total": lead_total,
+   "crm_leads_by_stage": lead_counts,
+   "crm_won_leads": won_leads,
+   "customer_inquiries_total": inquiry_total,
+   "customer_inquiries_by_status": inquiry_counts,
+   "confirmed_sales_tracking": "not_connected",
+   "confirmed_sales_count": None,
+   "orders_tracking": "not_connected",
+   "orders_count": None,
+  }
+  text = (
+   f"Read-only sales activity check complete: {lead_total} CRM lead(s), including {won_leads} marked won, "
+   f"and {inquiry_total} customer inquiry/inquiries are recorded. "
+   "Important: a won CRM lead or customer inquiry is not proof of a paid sale. "
+   "This AgentForge workspace does not currently expose a verified business order/payment ledger, "
+   "so confirmed sales and order totals cannot be reported. No records were changed."
+  )
+  return {"kind":"result","message":message or text,"data":{"sales_activity":report}}
  if tool == "list_content":
   recent = get_content()[:20]
   detail = "; ".join(f"{item.get('title','Draft')} — {item.get('channel','other')} ({item.get('status','draft')})" for item in recent)
