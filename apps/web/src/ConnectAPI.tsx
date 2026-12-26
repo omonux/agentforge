@@ -71,6 +71,8 @@ export default function ConnectAPI({ onNotice }: Props) {
   const [error, setError] = useState("");
   const [encryptionReady, setEncryptionReady] = useState<boolean | null>(null);
   const [liveChecks, setLiveChecks] = useState<Record<string, { ok: boolean; detail: string }>>({});
+  const [brokerChoice, setBrokerChoice] = useState<"binance" | "bybit" | "alpaca" | "okx">("binance");
+  const [brokerEnvironment, setBrokerEnvironment] = useState<"testnet" | "paper" | "read-only">("testnet");
 
   const load = useCallback(async () => {
     setLoading(true); setError("");
@@ -187,8 +189,36 @@ export default function ConnectAPI({ onNotice }: Props) {
     </div>
     {encryptionReady === false && <div className="connect-warning"><CircleAlert size={17}/><div><b>One-time security setup required</b><p>Set <code>SECRET_ENCRYPTION_KEY</code> in <code>backend/.env</code> (or your private hosting environment) before saving credentials. Generate it with <code>python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"</code>. Back it up securely. If it is lost, saved credentials cannot be decrypted.</p></div></div>}
     {error && <div className="connect-error"><CircleAlert size={15}/>{error}</div>}
+    <section className="connect-card" aria-label="Broker setup assistant">
+      <div className="connect-card-head">
+        <div><span className="connect-group-label">OMONUX TRADING · GUIDED SETUP</span><h3>AI Broker Setup Assistant</h3>
+          <p>Choose a supported broker and environment. AgentForge will guide you to its encrypted credential vault and run the available read-only connection check.</p></div>
+          <span className="connect-state configured">Guided setup</span>
+      </div>
+      <div className="connect-fields">
+        <div className="connect-field"><label htmlFor="broker-choice">Broker</label>
+          <select id="broker-choice" value={brokerChoice} onChange={e => { const v=e.target.value as typeof brokerChoice; setBrokerChoice(v); setBrokerEnvironment(v==="alpaca"?"paper":v==="okx"?"read-only":"testnet"); }}>
+            <option value="binance">Binance</option><option value="bybit">Bybit</option><option value="alpaca">Alpaca</option><option value="okx">OKX</option>
+          </select>
+        </div>
+        <div className="connect-field"><label htmlFor="broker-environment">Connection environment</label>
+          <select id="broker-environment" value={brokerEnvironment} onChange={e => setBrokerEnvironment(e.target.value as typeof brokerEnvironment)}>
+            {brokerChoice==="binance" || brokerChoice==="bybit" ? <><option value="testnet">Testnet (recommended)</option><option value="read-only">Live account · read-only</option></> : brokerChoice==="alpaca" ? <><option value="paper">Paper trading</option><option value="read-only">Live account · read-only</option></> : <option value="read-only">Live account · read-only</option>}
+          </select>
+        </div>
+      </div>
+      <div style={{padding:"0 18px 14px",fontSize:12,lineHeight:1.65,color:"var(--muted,#9eacc0)"}}>
+        <b style={{color:"var(--text,#dce7f5)"}}>Setup guidance</b>
+        <p>{brokerChoice==="binance" ? "Create a Binance Spot Testnet key for testing. For live account visibility, use a separate key with read-only permissions." : brokerChoice==="bybit" ? "Create a Bybit Testnet key for testing. For live account visibility, use a separate read-only key." : brokerChoice==="alpaca" ? "Use the matching Alpaca Paper key ID and secret first. Live credentials are separate and are checked read-only." : "Use an OKX API key with Read permission only. Do not grant Trade or Withdraw; provide the API passphrase in the secure vault."}</p>
+        <p><b>Security:</b> paste credentials only into the password fields below—not into Operator chat. Never enable withdrawals. Live trading remains disabled.</p>
+      </div>
+      <div className="connect-card-foot">
+        <button type="button" className="connect-save" onClick={() => document.getElementById("broker-credential-card")?.scrollIntoView({behavior:"smooth",block:"start"})}>Open encrypted broker vault</button>
+        <span className="connect-manual">No orders are placed by setup or verification.</span>
+      </div>
+    </section>
     {loading ? <div className="connect-loading"><LoaderCircle size={18}/> Loading integrations…</div> : <div className="connect-groups">
-      {services.map(service => <article className="connect-card" key={service.id}>
+      {services.map(service => <article className="connect-card" id={service.id === "trading" ? "broker-credential-card" : undefined} key={service.id}>
         <div className="connect-card-head">
           <div><span className="connect-group-label">{service.group}</span><h3>{service.name}</h3><p>{service.description}</p></div>
           <span className={"connect-state " + (service.check?.status === "connected" ? "connected" : service.configured ? "configured" : "missing")}>{service.check?.status === "connected" ? "Test passed" : service.check?.status === "manual" ? "Manual verification" : service.configured ? "Configured" : "Needs setup"}</span>
