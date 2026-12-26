@@ -183,6 +183,8 @@ export default function OmonuxVoiceAssistant() {
       window.speechSynthesis.resume();
       window.speechSynthesis.speak(utterance);
     };
+    speakingRef.current = true;
+    setSpeaking(true);
     speakNext();
   }
 
