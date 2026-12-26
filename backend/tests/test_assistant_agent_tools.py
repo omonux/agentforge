@@ -412,3 +412,56 @@ def test_operator_research_timeout_returns_structured_offline_fallback(tmp_path,
     assert result["data"]["live_sources_verified"] == 0
     assert "Live-source status: unavailable" in result["message"]
     assert "cannot verify today's prices" in result["message"]
+
+def test_operator_sales_question_reads_real_pipeline_and_does_not_invent_paid_orders(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-sales-activity.db")
+
+    async def forbidden_general_ai(*args, **kwargs):
+        raise AssertionError("Sales status must use verified internal records, not a generic AI answer.")
+
+    monkeypatch.setattr(main, "ask", forbidden_general_ai)
+    assert main.is_sales_activity_request("chek have we made any sale")
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        # Seed one CRM lead. A won lead is still not a confirmed payment.
+        response = client.post("/api/v1/crm/leads", json={
+            "name": "Test Prospect", "email": "prospect@example.com",
+            "company": "Example Co", "stage": "won", "notes": "Test record"
+        })
+        assert response.status_code == 200
+
+        result = client.post("/api/v1/assistant/command", json={
+            "message": "chek have we made any sale"
+        })
+        assert result.status_code == 200
+        body = result.json()
+        report = body["data"]["sales_activity"]
+        assert report["crm_leads_total"] == 1
+        assert report["crm_won_leads"] == 1
+        assert report["confirmed_sales_tracking"] == "not_connected"
+        assert report["confirmed_sales_count"] is None
+        assert report["orders_tracking"] == "not_connected"
+        assert report["orders_count"] is None
+        assert "not proof of a paid sale" in body["message"]
+        assert "verified business order/payment ledger" in body["message"]
+
+
+def test_operator_sales_task_card_uses_internal_read_only_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "operator-sales-activity.db")
+
+    async def forbidden_general_ai(*args, **kwargs):
+        raise AssertionError("Sales status task cards must use internal records.")
+
+    monkeypatch.setattr(main, "ask", forbidden_general_ai)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/tasks", json={
+            "agent": "sales",
+            "title": "Check sales",
+            "prompt": "Have we made any sales or received orders?"
+        })
+        assert response.status_code == 200
+        task = response.json()
+        assert task["status"] == "completed"
+        assert "confirmed sales and order totals cannot be reported" in task["result"]
