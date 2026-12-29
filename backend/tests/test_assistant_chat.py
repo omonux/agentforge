@@ -95,3 +95,21 @@ def test_owner_can_save_memory_and_review_feedback(tmp_path, monkeypatch):
         queue = client.get("/api/v1/assistant/feedback")
         assert queue.status_code == 200
         assert any(item["id"] == feedback.json()["feedback_id"] for item in queue.json()["items"])
+
+
+def test_owner_can_explicitly_save_memory_but_not_credentials(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-remember-command.db")
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        saved = client.post("/api/v1/assistant/command", json={
+            "message": "Remember that I prefer concise spoken answers."
+        })
+        assert saved.status_code == 200
+        assert saved.json()["data"]["saved"] is True
+        memories = client.get("/api/v1/assistant/memory").json()["items"]
+        assert any(item["memory_value"] == "I prefer concise spoken answers." for item in memories)
+        rejected = client.post("/api/v1/assistant/command", json={
+            "message": "Remember that my API key is abc123secretvalue."
+        })
+        assert rejected.status_code == 200
+        assert "won't store" in rejected.json()["message"]
