@@ -1301,6 +1301,11 @@ class AssistantFeedbackRequest(BaseModel):
  correction: str = Field(default="", max_length=2000)
 
 
+class AssistantMemoryInput(BaseModel):
+ memory_key: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9_.-]+$")
+ memory_value: str = Field(min_length=1, max_length=1000)
+
+
 class WebResearchRequest(BaseModel):
  query: str = Field(min_length=3, max_length=1200)
  urls: list[str] = Field(default_factory=list, max_length=3)
@@ -1959,6 +1964,44 @@ def assistant_chat_feedback(req: AssistantFeedbackRequest):
    (feedback_id,conversation_id,req.rating,req.correction.strip(),"candidate",stamp()),
   )
  return {"saved":True,"feedback_id":feedback_id,"status":"candidate_for_review","automatic_training":False}
+
+
+@app.get("/api/v1/assistant/memory")
+def assistant_memory_list():
+ ensure_assistant_chat_tables()
+ with db() as conn:
+  rows=conn.execute("SELECT memory_key,memory_value,source,confidence,updated FROM assistant_chat_memory ORDER BY memory_key").fetchall()
+ return {"items":[dict(row) for row in rows]}
+
+
+@app.post("/api/v1/assistant/memory")
+def assistant_memory_save(req: AssistantMemoryInput):
+ """Save an explicit owner-approved durable fact with provenance; no inferred memory writes."""
+ ensure_assistant_chat_tables()
+ with db() as conn:
+  conn.execute(
+   "INSERT INTO assistant_chat_memory(memory_key,memory_value,source,confidence,updated) VALUES(?,?,?,?,?) ON CONFLICT(memory_key) DO UPDATE SET memory_value=excluded.memory_value,source=excluded.source,confidence=excluded.confidence,updated=excluded.updated",
+   (req.memory_key,req.memory_value.strip(),"owner-entered",1.0,stamp()),
+  )
+ return {"saved":True,"memory_key":req.memory_key,"source":"owner-entered","confidence":1.0}
+
+
+@app.delete("/api/v1/assistant/memory/{memory_key}")
+def assistant_memory_delete(memory_key: str):
+ if not re.fullmatch(r"[a-zA-Z0-9_.-]{3,80}",memory_key):
+  raise HTTPException(400,"Invalid memory key.")
+ ensure_assistant_chat_tables()
+ with db() as conn:
+  result=conn.execute("DELETE FROM assistant_chat_memory WHERE memory_key=?",(memory_key,))
+ return {"deleted":bool(getattr(result,"rowcount",0)),"memory_key":memory_key}
+
+
+@app.get("/api/v1/assistant/feedback")
+def assistant_feedback_review_queue():
+ ensure_assistant_chat_tables()
+ with db() as conn:
+  rows=conn.execute("SELECT id,conversation_id,rating,correction,review_status,created FROM assistant_chat_feedback WHERE review_status='candidate' ORDER BY created DESC LIMIT 50").fetchall()
+ return {"items":[dict(row) for row in rows],"automatic_training":False}
 
 
 @app.post("/api/v1/research/web")
