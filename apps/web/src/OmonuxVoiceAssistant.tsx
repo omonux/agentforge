@@ -82,6 +82,16 @@ function formatReport(reply: AssistantReply, prompt: string): string {
   }  return lines.join("\n");
 }
 
+function needsWorkspaceCommand(prompt: string): boolean {
+  const q = prompt.toLowerCase().trim();
+  if (/\b(binance|bybit|okx|paper[- ]trading|portfolio|open positions?|closed positions?|exchange testnet|spot testnet)\b/.test(q)) return true;
+  if (/\b(search the web|look up current|research the latest|latest news|current price|live research)\b/.test(q)) return true;
+  if (/\b(create|add|save|remember|draft|delete|remove|update|change|stop|pause|halt|start|enable|resume|run|execute|scan|publish|send|confirm|approve|cancel)\b/.test(q)) return true;
+  if (/\b(show|check|list|inspect|retrieve|report)\b.{0,60}\b(workspace status|tasks?|leads?|sales pipeline|support tickets?|content drafts?|workflows?|orchestrations?|admin|integrations|health|overview)\b/.test(q)) return true;
+  if (/\b(workspace status|agentforge status|paper trading status|trading status|sales pipeline|support inbox|content studio|workflow status)\b/.test(q)) return true;
+  return false;
+}
+
 export default function OmonuxVoiceAssistant() {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
@@ -94,6 +104,10 @@ export default function OmonuxVoiceAssistant() {
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [lastReply, setLastReply] = useState(GREETING);
+  const [conversationId, setConversationId] = useState<string | null>(() => {
+    try { return typeof window !== "undefined" ? window.localStorage.getItem("agentforge_assistant_conversation") : null; }
+    catch { return null; }
+  });
   const conversationRef = useRef<HTMLDivElement>(null);
   const recognition = useRef<any>(null);
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
@@ -106,6 +120,11 @@ export default function OmonuxVoiceAssistant() {
   useEffect(() => {
     if (conversationRef.current) conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
   }, [turns, busy]);
+  useEffect(() => {
+    try {
+      if (conversationId) window.localStorage.setItem("agentforge_assistant_conversation", conversationId);
+    } catch { /* Persistent server-side history remains available for this conversation ID. */ }
+  }, [conversationId]);
   useEffect(() => () => {
     voiceModeRef.current = false;
     if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
@@ -189,32 +208,10 @@ export default function OmonuxVoiceAssistant() {
     speakNext();
   }
 
-  async function genericAnswer(prompt: string): Promise<string> {
-    const response = await apiFetch(API + "/api/v1/tasks", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        agent: "research",
-        title: "AgentForge assistant: " + prompt.slice(0, 90),
-        prompt: `Answer conversationally as AgentForge. You may explain or prepare a plan, but do not claim to have performed an action, accessed data, made sales, or placed a trade unless the tool result below proves it. If the user asks for account, trade, sales, or publishing figures that were not provided, say that the source is not connected or the data is unavailable. User request: ${prompt}`
-      })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "The AI request failed.");
-    if (result.status !== "completed" || typeof result.result !== "string") throw new Error("The AI did not return a completed answer.");
-    return result.result;
-  }
-
   function quickAnswer(prompt: string): string | null {
     const normalized = prompt.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
     if (/^(hi|hello|hey|good morning|good afternoon|good evening|good day)( sir)?$/.test(normalized)) {
       return "Good day, sir. I'm AgentForge, your AI workspace assistant. What are we building today?";
-    }
-    if (/^(what is my name|whats my name|who am i|what do you know about me)$/.test(normalized)) {
-      return "Your name is Omonu Emmanuel, sir. You created AgentForge under Omonux.";
-    }
-    if (/^(what is your name|whats your name|who are you)$/.test(normalized)) {
-      return "I'm AgentForge, your AI workspace assistant, built by Omonu Emmanuel under Omonux.";
     }
     if (/^(what can you do|how can you help|what do you help with)$/.test(normalized)) {
       return "I can help manage your AgentForge workspace, plan and track tasks, research ideas, support your projects, and explain your paper-trading results. Paper-trading actions still need your confirmation.";
@@ -252,31 +249,41 @@ export default function OmonuxVoiceAssistant() {
     busyRef.current = true;
     setBusy(true);
     try {
-      const response = await apiFetch(API + "/api/v1/assistant/command", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: prompt, confirm: confirmed })
-      });
-      const data = await response.json() as AssistantReply;
-      if (response.status === 401) throw new Error("Your workspace session expired. Sign in again to continue.");
-      if (!response.ok) throw new Error(data.detail || "The workspace assistant could not complete that request.");
-      if (data.kind === "confirmation") {
-        setPendingAction(prompt);
-        const message = data.message || "Review this action before confirming.";
-        setLastReply(message);
-        setTurns(previous => [...previous, { role: "assistant", text: message }]);
-        speak(message);
-        return;
-      }
-      setPendingAction(null);
       let reply: string;
-      const generic = data.message?.startsWith("I can check Omonux Trading status") || data.message?.startsWith("AgentForge workspace is available.");
-      if (/\b(sales|revenue|orders sold|products sold)\b/i.test(prompt) && !data.data) {
-        reply = "I can’t verify sales or revenue yet because this assistant has no connected store-order report. Connect a store with order reporting before using sales figures.";
-      } else if (generic && !data.data) {
-        reply = await genericAnswer(prompt);
+      if (!confirmed && !needsWorkspaceCommand(prompt)) {
+        const response = await apiFetch(API + "/api/v1/assistant/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: prompt, conversation_id: conversationId })
+        });
+        const data = await response.json() as { message?: string; conversation_id?: string; detail?: string };
+        if (response.status === 401) throw new Error("Your workspace session expired. Sign in again to continue.");
+        if (!response.ok) throw new Error(data.detail || "AgentForge could not answer right now.");
+        if (data.conversation_id) setConversationId(data.conversation_id);
+        reply = data.message || "I couldn't prepare a reply. Please try again.";
       } else {
-        reply = formatReport(data, prompt);
+        const response = await apiFetch(API + "/api/v1/assistant/command", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: prompt, confirm: confirmed })
+        });
+        const data = await response.json() as AssistantReply;
+        if (response.status === 401) throw new Error("Your workspace session expired. Sign in again to continue.");
+        if (!response.ok) throw new Error(data.detail || "The workspace assistant could not complete that request.");
+        if (data.kind === "confirmation") {
+          setPendingAction(prompt);
+          const message = data.message || "Review this action before confirming.";
+          setLastReply(message);
+          setTurns(previous => [...previous, { role: "assistant", text: message }]);
+          speak(message);
+          return;
+        }
+        setPendingAction(null);
+        if (/\b(sales|revenue|orders sold|products sold)\b/i.test(prompt) && !data.data) {
+          reply = "I can’t verify sales or revenue yet because this assistant has no connected store-order report. Connect a store with order reporting before using sales figures.";
+        } else {
+          reply = formatReport(data, prompt);
+        }
       }
       setLastReply(reply);
       setTurns(previous => [...previous, { role: "assistant", text: reply }]);
@@ -389,6 +396,7 @@ export default function OmonuxVoiceAssistant() {
       if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
       recognition.current?.stop();
       setListening(false);
+      stopSpeaking();
       return;
     }
     setError("");
