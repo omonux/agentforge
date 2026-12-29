@@ -43,3 +43,44 @@ def test_market_symbol_validation_rejects_bad_input():
 def test_signal_requires_sufficient_candles():
     with pytest.raises(ValueError):
         build_signal("BTCUSDT", sample_candles(20))
+
+
+def test_fetch_candles_falls_back_to_public_binance_data_host(monkeypatch):
+    import asyncio
+    import httpx
+    from app import omonux_engine
+
+    calls = []
+    rows = [
+        [0, "100", "102", "99", "101", "10", 1799999],
+        [1800000, "101", "103", "100", "102", "11", 3599999],
+        [3600000, "102", "104", "101", "103", "12", 5399999],
+    ]
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params):
+            calls.append(url)
+            request = httpx.Request("GET", url)
+            if "api.binance.com" in url:
+                return httpx.Response(400, request=request)
+            return httpx.Response(200, request=request, json=rows)
+
+    monkeypatch.setattr(omonux_engine.httpx, "AsyncClient", lambda **kwargs: FakeClient())
+    monkeypatch.setattr(omonux_engine, "_BINANCE_COOLDOWN_UNTIL", 0.0)
+    omonux_engine._CANDLE_CACHE.clear()
+    omonux_engine._CANDLE_TASKS.clear()
+
+    result = asyncio.run(omonux_engine.fetch_candles("BTCUSDT", "30m", 30))
+
+    assert calls == [
+        "https://api.binance.com/api/v3/klines",
+        "https://data-api.binance.vision/api/v3/klines",
+    ]
+    assert len(result) == 2  # the currently-forming candle is excluded
+    assert result[-1]["close"] == 102.0
