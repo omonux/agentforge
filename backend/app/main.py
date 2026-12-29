@@ -1279,6 +1279,11 @@ def ensure_assistant_chat_tables():
    ("product.name","AgentForge","repository-project-context",1.0),
    ("project.repository","omonux/agentforge","repository-project-context",1.0),
    ("project.live_url","https://agentforge-omonux.onrender.com","repository-project-context",1.0),
+   ("product.creator","Omonu Emmanuel","owner-approved-project-context",1.0),
+   ("product.developer","Omonux","owner-approved-project-context",1.0),
+   ("project.architecture","React and TypeScript frontend; Python FastAPI backend; Render deployment; Neon Postgres database.","repository-project-context",1.0),
+   ("project.capabilities","AgentForge includes Operator workflows, multi-agent orchestration, voice assistant, CRM, content drafts, workflow automation, research, and paper-trading tools.","repository-project-context",1.0),
+   ("project.voice_stack","Current voice input/output uses browser Web Speech recognition and speech synthesis; it is turn-based, not a native streaming realtime audio model.","repository-project-context",1.0),
    ("project.trading_safety","Paper-first. Never override emergency stop, risk limits, confirmation gates, or live-trading authorization.","owner-approved-project-context",1.0),
   ]
   for key,value,source,confidence in seed:
