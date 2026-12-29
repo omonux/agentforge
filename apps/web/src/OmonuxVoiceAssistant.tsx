@@ -115,6 +115,8 @@ export default function OmonuxVoiceAssistant() {
   const busyRef = useRef(false);
   const speakingRef = useRef(false);
   const restartTimer = useRef<number | null>(null);
+  const microphonePermissionGranted = useRef(false);
+  const recognitionStarting = useRef(false);
   const speechSupported = typeof window !== "undefined" && "speechSynthesis" in window;
 
   useEffect(() => {
@@ -145,7 +147,7 @@ export default function OmonuxVoiceAssistant() {
     restartTimer.current = window.setTimeout(() => {
       restartTimer.current = null;
       if (voiceModeRef.current && !busyRef.current && !speakingRef.current) startRecognition();
-    }, 450);
+    }, 160);
   }
 
   function speak(text: string) {
@@ -318,20 +320,27 @@ export default function OmonuxVoiceAssistant() {
       return;
     }
 
+    if (recognitionStarting.current) return;
+    recognitionStarting.current = true;
     let stream: MediaStream | undefined;
     try {
-      // Request the actual microphone permission from this explicit user action
-      // before starting Web Speech recognition.
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach(track => track.stop());
-      stream = undefined;
+      // Ask for microphone permission once per voice session. Re-requesting it
+      // after every recognition restart adds unnecessary latency.
+      if (!microphonePermissionGranted.current) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(track => track.stop());
+        stream = undefined;
+        microphonePermissionGranted.current = true;
+      }
       if (!voiceModeRef.current || busyRef.current || speakingRef.current) return;
 
       const instance = new SpeechRecognition();
       recognition.current = instance;
       instance.lang = navigator.language || "en-US";
-      instance.continuous = false;
-      instance.interimResults = false;
+      // Keep listening across phrases where supported. Chrome may still end
+      // recognition; onend below restarts it without another permission prompt.
+      instance.continuous = true;
+      instance.interimResults = true;
       instance.maxAlternatives = 1;
       instance.onstart = () => { setError(""); setListening(true); };
       instance.onresult = (event: any) => {
@@ -386,6 +395,9 @@ export default function OmonuxVoiceAssistant() {
       setListening(false);
       voiceModeRef.current = false;
       setVoiceMode(false);
+      microphonePermissionGranted.current = false;
+    } finally {
+      recognitionStarting.current = false;
     }
   }
 
@@ -393,6 +405,7 @@ export default function OmonuxVoiceAssistant() {
     if (voiceModeRef.current) {
       voiceModeRef.current = false;
       setVoiceMode(false);
+      microphonePermissionGranted.current = false;
       if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
       recognition.current?.stop();
       setListening(false);
@@ -401,6 +414,7 @@ export default function OmonuxVoiceAssistant() {
     }
     setError("");
     stopSpeaking();
+    microphonePermissionGranted.current = false;
     voiceModeRef.current = true;
     setVoiceMode(true);
     startRecognition();
