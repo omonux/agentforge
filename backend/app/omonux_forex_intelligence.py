@@ -1,6 +1,7 @@
 """Strict MT5 closed-candle normalization and research-only directional signal."""
 from __future__ import annotations
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 def normalize_forex_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -17,11 +18,24 @@ def normalize_forex_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(row, dict):
             raise ValueError("Invalid Forex candle")
         raw = row.get("timestamp")
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        if isinstance(raw, bool) or raw is None:
             raise ValueError("Invalid Forex candle timestamp")
-        timestamp = float(raw)
-        if timestamp > 1e11:
-            timestamp /= 1000
+        if isinstance(raw, (int, float)):
+            if not math.isfinite(raw):
+                raise ValueError("Invalid Forex candle timestamp")
+            timestamp = float(raw)
+            if timestamp > 1e11:
+                timestamp /= 1000
+        elif isinstance(raw, str):
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    raise ValueError
+                timestamp = parsed.astimezone(timezone.utc).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("Invalid Forex candle timestamp") from None
+        else:
+            raise ValueError("Invalid Forex candle timestamp")
         if timestamp < 946684800 or timestamp > 4102444800:
             raise ValueError("Forex candle timestamp outside supported epoch range")
         milliseconds = int(timestamp * 1000)
