@@ -872,3 +872,39 @@ def test_youtube_caption_builder_creates_srt_cues():
     assert "First sentence." in result
     assert "Second sentence!" in result
 
+
+
+def test_omonux_signals_queries_fallback_venues_concurrently(monkeypatch):
+    import asyncio
+    from app import main as trading_main
+
+    started = set()
+    all_started = asyncio.Event()
+    candles = []
+    for index in range(40):
+        price = 100 + index
+        candles.append({"time": 1_800_000_000_000 + index * 60_000,
+                        "open": price, "high": price + 1, "low": price - 1,
+                        "close": price + 0.5, "volume": 100})
+
+    async def fake_market(venue, symbol, interval, limit):
+        started.add(venue)
+        if len(started) == 3:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=0.3)
+        return candles
+
+    async def fake_coinbase(symbol, interval, limit):
+        started.add("coinbase")
+        if len(started) == 3:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=0.3)
+        return "BTC-USD", candles
+
+    monkeypatch.setattr(trading_main, "fetch_market_candles", fake_market)
+    monkeypatch.setattr(trading_main, "fetch_coinbase_research_candles", fake_coinbase)
+
+    result = asyncio.run(asyncio.wait_for(
+        trading_main.omonux_signals(symbols="BTCUSDT", interval="30m"), timeout=1.0))
+    assert started == {"binance", "bybit", "coinbase"}
+    assert result["signals"][0]["source"] == "Binance Spot closed candles"
