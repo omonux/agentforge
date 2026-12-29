@@ -103,7 +103,10 @@ export default function OmonuxVoiceAssistant() {
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [lastReply, setLastReply] = useState(GREETING);
-  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(() => {
+    try { return typeof window !== "undefined" ? window.localStorage.getItem("agentforge_assistant_conversation") : null; }
+    catch { return null; }
+  });
   const conversationRef = useRef<HTMLDivElement>(null);
   const recognition = useRef<any>(null);
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
@@ -116,6 +119,11 @@ export default function OmonuxVoiceAssistant() {
   useEffect(() => {
     if (conversationRef.current) conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
   }, [turns, busy]);
+  useEffect(() => {
+    try {
+      if (conversationId) window.localStorage.setItem("agentforge_assistant_conversation", conversationId);
+    } catch { /* Persistent server-side history remains available for this conversation ID. */ }
+  }, [conversationId]);
   useEffect(() => () => {
     voiceModeRef.current = false;
     if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
@@ -387,6 +395,7 @@ export default function OmonuxVoiceAssistant() {
       if (restartTimer.current !== null) window.clearTimeout(restartTimer.current);
       recognition.current?.stop();
       setListening(false);
+      stopSpeaking();
       return;
     }
     setError("");
