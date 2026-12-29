@@ -103,6 +103,9 @@ export default function OmonuxVoiceAssistant() {
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState(() => typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US");
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [selectedVoiceURI, setSelectedVoiceURI] = useState("");
   const [voiceMode, setVoiceMode] = useState(false);
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -125,6 +128,13 @@ export default function OmonuxVoiceAssistant() {
   useEffect(() => {
     if (conversationRef.current) conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
   }, [turns, busy]);
+  useEffect(() => {
+    if (!speechSupported) return;
+    const refreshVoices = () => setAvailableVoices(window.speechSynthesis.getVoices());
+    refreshVoices();
+    window.speechSynthesis.addEventListener?.("voiceschanged", refreshVoices);
+    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", refreshVoices);
+  }, []);
   useEffect(() => {
     try {
       if (conversationId) window.localStorage.setItem("agentforge_assistant_conversation", conversationId);
@@ -190,10 +200,12 @@ export default function OmonuxVoiceAssistant() {
         return;
       }
       const utterance = new SpeechSynthesisUtterance(chunks[index++]);
-      utterance.lang = navigator.language || "en-US";
+      utterance.lang = voiceLanguage;
       utterance.rate = 0.96;
       const available = window.speechSynthesis.getVoices();
-      const voice = available.find(item => item.lang.toLowerCase() === utterance.lang.toLowerCase())
+      const voice = available.find(item => item.voiceURI === selectedVoiceURI)
+        || available.find(item => item.lang.toLowerCase() === utterance.lang.toLowerCase())
+        || available.find(item => item.lang.toLowerCase().startsWith(utterance.lang.split("-")[0].toLowerCase()))
         || available.find(item => item.lang.toLowerCase().startsWith("en"));
       if (voice) utterance.voice = voice;
       utterance.onstart = () => { speakingRef.current = true; setSpeaking(true); };
@@ -339,7 +351,7 @@ export default function OmonuxVoiceAssistant() {
 
       const instance = new SpeechRecognition();
       recognition.current = instance;
-      instance.lang = navigator.language || "en-US";
+      instance.lang = voiceLanguage;
       // Keep listening across phrases where supported. Chrome may still end
       // recognition; onend below restarts it without another permission prompt.
       instance.continuous = true;
@@ -456,13 +468,17 @@ export default function OmonuxVoiceAssistant() {
     </div>}
     {pendingAction && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}><span style={{ flex: "1 1 220px", color: "#f6ca70", fontSize: 13 }}>This action needs your confirmation.</span><button type="button" className="primary" disabled={busy} onClick={() => void send(pendingAction, true)}><Check size={15}/> Confirm paper action</button><button type="button" className="secondary" onClick={() => { setPendingAction(null); setTurns(previous => [...previous, { role: "assistant", text: "Cancelled. No change was made." }]); }}>Cancel</button></div>}
     {error && <p role="alert" style={{ color: "#ffb4a8", marginBottom: 0 }}>{error}</p>}
+    <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
+      <label style={{ color: "#a9b2c5", fontSize: 11 }}>LANGUAGE <select aria-label="Voice language" value={voiceLanguage} onChange={event => setVoiceLanguage(event.target.value)} style={{ marginLeft: 5, maxWidth: 130 }}><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="en-NG">English (Nigeria)</option><option value="fr-FR">French</option><option value="yo-NG">Yoruba</option><option value="ha-NG">Hausa</option></select></label>
+      {availableVoices.length > 0 && <label style={{ color: "#a9b2c5", fontSize: 11 }}>VOICE <select aria-label="Spoken voice" value={selectedVoiceURI} onChange={event => setSelectedVoiceURI(event.target.value)} style={{ marginLeft: 5, maxWidth: 150 }}><option value="">Automatic</option>{availableVoices.filter(item => item.lang.toLowerCase().startsWith(voiceLanguage.split("-")[0].toLowerCase())).map(item => <option value={item.voiceURI} key={item.voiceURI}>{item.name}</option>)}</select></label>}
+    </div>
     <form onSubmit={submit} style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
       <button type="button" className={voiceMode ? "primary" : "secondary"} style={voiceMode ? { background: "#a73543", borderColor: "#d45d6b" } : undefined} onClick={listen} disabled={busy && !voiceMode} aria-label={voiceMode ? "Pause voice conversation" : "Start voice conversation"}>{voiceMode ? <MicOff size={16}/> : <Mic size={16}/>} {voiceMode ? "Pause voice" : "Start voice conversation"}</button>
       {!voiceMode && <><input aria-label="Ask AgentForge" placeholder="Ask, create a draft, add a lead, or run a task…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
       <button type="submit" className="primary" disabled={busy || !question.trim()}><Send size={15}/> Send</button>
       <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button></>}
     </form>
-    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Hands-free mode listens, sends your request to AgentForge, speaks the reply, then listens again until you pause it. Keep this tab open and allow microphone access. Voice uses your browser’s speech services. Paper actions still require your confirmation; live trading and external publishing remain disabled.</small>
+    <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Hands-free mode listens, sends your request to AgentForge, speaks the reply, then listens again until you pause it. Choose a supported language and device voice above. Speech recognition and playback use browser speech services; keep this HTTPS tab open and allow microphone access. Paper actions still require your confirmation; live trading and external publishing remain disabled.</small>
     </section>}
   </>;
 }
