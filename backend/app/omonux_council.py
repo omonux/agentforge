@@ -30,6 +30,12 @@ SPECIALISTS = [
 
 _ALLOWED = {"BUY", "SELL", "HOLD"}
 
+# Keep provider fan-out bounded while allowing all twelve analysts to finish
+# within the council's total deadline under normal provider latency.
+COUNCIL_MAX_CONCURRENCY = 6
+COUNCIL_REQUEST_TIMEOUT_SECONDS = 20
+COUNCIL_TOTAL_DEADLINE_SECONDS = 45
+
 
 def _market_evidence(symbol: str, timeframe: str, candles: list[dict[str, Any]], signal: dict[str, Any], multi_timeframe_candles: dict[str, list[dict[str, Any]]] | None = None, market_type: str = "crypto", strategy_prompt: str = "") -> dict[str, Any]:
     if market_type not in {"crypto", "forex", "stock"}:
@@ -234,8 +240,10 @@ async def run_council(
     if len(candles) < 40:
         raise ValueError("The council requires at least 40 completed candles.")
     evidence = _market_evidence(symbol, timeframe, candles, signal, multi_timeframe_candles, market_type, strategy_prompt)
-    timeout = httpx.Timeout(20.0, connect=5.0)
-    semaphore = asyncio.Semaphore(2)
+    timeout = httpx.Timeout(COUNCIL_REQUEST_TIMEOUT_SECONDS, connect=5.0)
+    # Twelve specialists need two bounded waves, not six waves under the
+    # 45-second council deadline. A failed/rate-limited vote still blocks approval.
+    semaphore = asyncio.Semaphore(COUNCIL_MAX_CONCURRENCY)
     async with httpx.AsyncClient(timeout=timeout) as client:
         tasks = [
             asyncio.create_task(
@@ -244,7 +252,7 @@ async def run_council(
             for sid, name, task in SPECIALISTS
         ]
         try:
-            _, pending = await asyncio.wait(tasks, timeout=45)
+            _, pending = await asyncio.wait(tasks, timeout=COUNCIL_TOTAL_DEADLINE_SECONDS)
         finally:
             for task in tasks:
                 if not task.done():
