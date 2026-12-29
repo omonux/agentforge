@@ -85,6 +85,7 @@ function formatReport(reply: AssistantReply, prompt: string): string {
 function needsWorkspaceCommand(prompt: string): boolean {
   const q = prompt.toLowerCase().trim();
   if (/\b(binance|bybit|okx|paper[- ]trading|portfolio|open positions?|closed positions?|exchange testnet|spot testnet)\b/.test(q)) return true;
+  if (/\b(search the web|look up current|research the latest|latest news|current price|live research)\b/.test(q)) return true;
   if (/\b(create|add|save|draft|delete|remove|update|change|stop|pause|halt|start|enable|resume|run|execute|scan|publish|send|confirm|approve|cancel)\b/.test(q)) return true;
   if (/\b(show|check|list|inspect|retrieve|report)\b.{0,60}\b(workspace status|tasks?|leads?|sales pipeline|support tickets?|content drafts?|workflows?|orchestrations?|admin|integrations|health|overview)\b/.test(q)) return true;
   if (/\b(workspace status|agentforge status|paper trading status|trading status|sales pipeline|support inbox|content studio|workflow status)\b/.test(q)) return true;
