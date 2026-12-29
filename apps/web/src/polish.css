@@ -267,3 +267,86 @@ table{max-width:100%}
 @media(hover:none){
   .agent:hover,.department-card:hover{transform:none}
 }
+
+
+/* Assistant overlay v3 — keep the workspace navigator clear of the app dock.
+   CSS-only: preserve assistant state, requests, navigation and approval behavior. */
+:root{
+  --assistant-clearance:88px;
+}
+.assistant-fab{
+  right:max(20px,env(safe-area-inset-right));
+  bottom:var(--assistant-clearance);
+  z-index:24;
+  min-height:46px;
+  padding:11px 16px;
+  box-shadow:0 10px 28px rgba(0,0,0,.34),0 0 0 1px rgba(169,156,255,.12);
+}
+.assistant-panel{
+  right:max(20px,env(safe-area-inset-right));
+  bottom:calc(var(--assistant-clearance) + 58px);
+  width:min(380px,calc(100vw - 40px));
+  max-height:min(520px,calc(100dvh - var(--assistant-clearance) - 82px));
+  min-height:0;
+  z-index:25;
+  overscroll-behavior:contain;
+}
+.assistant-panel-head,
+.assistant-compose,
+.assistant-disclaimer{flex-shrink:0}
+.assistant-panel-body{
+  min-height:0;
+  flex:1 1 auto;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;
+}
+.assistant-panel-body p{
+  max-height:min(230px,32dvh);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.assistant-compose{
+  align-items:center;
+  padding:12px 14px;
+  border-top:1px solid rgba(255,255,255,.08);
+  background:#101b30;
+}
+.assistant-compose input{font-size:16px;line-height:1.35}
+.assistant-compose button{min-width:42px;min-height:42px}
+.assistant-disclaimer{line-height:1.45;padding-bottom:12px}
+@media(max-width:720px){
+  :root{--assistant-clearance:calc(78px + env(safe-area-inset-bottom))}
+  .assistant-fab{
+    right:max(12px,env(safe-area-inset-right));
+    min-height:44px;
+    padding:10px 14px;
+    font-size:12px;
+  }
+  .assistant-panel{
+    right:max(12px,env(safe-area-inset-right));
+    width:min(420px,calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height:min(500px,calc(100dvh - var(--assistant-clearance) - 70px));
+    border-radius:16px;
+  }
+  .assistant-panel-head{padding:14px}
+  .assistant-panel-body{padding:14px}
+  .assistant-suggestions{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .assistant-suggestions button{min-width:0;overflow-wrap:anywhere;padding:10px;font-size:11px}
+  .assistant-compose{padding:10px 12px}
+  .assistant-disclaimer{font-size:10px;padding-left:12px;padding-right:12px}
+}
+@media(max-width:380px){
+  .assistant-fab{right:10px;padding:9px 12px}
+  .assistant-panel{right:8px;width:calc(100vw - 16px)}
+  .assistant-suggestions{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-height:560px){
+  .assistant-panel{max-height:calc(100dvh - var(--assistant-clearance) - 18px)}
+  .assistant-panel-head{padding:10px 14px}
+  .assistant-panel-body{padding:10px 14px}
+  .assistant-disclaimer{padding-bottom:8px}
+}
+@supports not (height:100dvh){
+  .assistant-panel{max-height:calc(100vh - var(--assistant-clearance) - 82px)}
+}
