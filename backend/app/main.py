@@ -1839,10 +1839,10 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  import re
  q=req.message.lower().strip()
  # Persist only facts the owner explicitly asks AgentForge to remember.
- memory_match = re.match(r"^(?:please\\s+)?(?:remember(?:\\s+that)?|don['’]t\\s+forget(?:\\s+that)?|save\\s+to\\s+memory(?:\\s+that)?)\\s*:?\\s*(.{3,1000})$", req.message.strip(), re.I)
+ memory_match = re.match(r"^(?:please\s+)?(?:remember(?:\s+that)?|don['’]t\s+forget(?:\s+that)?|save\s+to\s+memory(?:\s+that)?)\s*:?\s*(.{3,1000})$", req.message.strip(), re.I)
  if memory_match:
   memory_value = memory_match.group(1).strip()
-  if re.search(r"\\b(password|passphrase|api[_ -]?key|access[_ -]?token|secret|private key|recovery phrase)\\b", memory_value, re.I):
+  if re.search(r"\b(password|passphrase|api[_ -]?key|access[_ -]?token|secret|private key|recovery phrase)\b", memory_value, re.I):
    return {"kind":"result","message":"I won't store passwords, API keys, tokens, private keys, or recovery phrases in assistant memory."}
   memory_key = "owner.note." + hashlib.sha256(memory_value.casefold().encode()).hexdigest()[:16]
   ensure_assistant_chat_tables()
