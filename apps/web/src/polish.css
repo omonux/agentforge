@@ -163,3 +163,107 @@ input,textarea,select{
 @media(prefers-reduced-motion:reduce){
   .nav,.primary,.agent{transition:none}
 }
+
+
+/* Responsive refinement v2 — phone, tablet and laptop layouts.
+   Presentation only: no controls, routes, state, API or trading behavior changed. */
+html{overflow-x:hidden}
+body{overflow-x:hidden}
+.app,main,.content,.panel,.stat,.agent,.modulelist,.moduleform,
+.pulsepanel,.department-strip,.workflow-runner,.omx-auto,.omx-council{
+  min-width:0;
+}
+img,svg,canvas,video{max-width:100%}
+button,input,textarea,select{max-width:100%}
+pre,code{overflow-wrap:anywhere}
+table{max-width:100%}
+
+/* Mid-size laptops and landscape tablets */
+@media(min-width:721px) and (max-width:1100px){
+  .side{width:218px;padding:20px 12px}
+  main{margin-left:218px}
+  header{padding-left:22px;padding-right:22px}
+  .content{padding:28px 22px}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .agents{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .columns{grid-template-columns:minmax(0,1fr)}
+  .department-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .omx-auto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .omx-universe-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* Phones and portrait tablets */
+@media(max-width:720px){
+  .app{width:100%;overflow-x:clip}
+  .side{
+    width:100%;
+    max-width:100%;
+    padding:10px 12px;
+    gap:6px;
+    scrollbar-width:thin;
+    -webkit-overflow-scrolling:touch;
+  }
+  .brand{padding:0 6px;gap:7px}
+  .brand b{font-size:14px}
+  .side .nav{min-height:38px;padding:9px 10px}
+  .side .nav svg{flex:0 0 auto}
+  main{width:100%;min-width:0}
+  header{width:100%;padding:0 14px;gap:8px}
+  .headright{min-width:0;gap:7px}
+  .content{width:100%;max-width:100%;padding:20px 14px 34px}
+  .welcome{flex-wrap:wrap}
+  .welcome h1{font-size:clamp(22px,6vw,28px);overflow-wrap:anywhere}
+  .welcome p{font-size:12px}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .stat{padding:14px;min-width:0}
+  .stat strong{font-size:clamp(17px,5vw,21px);overflow-wrap:anywhere}
+  .agents{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .agent{padding:14px;min-width:0}
+  .columns,.pulsegrid,.omx-auto-bottom{grid-template-columns:minmax(0,1fr)}
+  .pulsehero{grid-column:auto;grid-row:auto}
+  .department-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .workflow-run-list{grid-template-columns:minmax(0,1fr)}
+  .omx-auto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .omx-universe-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .council-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .council-votes{grid-template-columns:minmax(0,1fr)}
+  .panel{padding:16px}
+  .sectiontitle{gap:10px;align-items:flex-start;flex-wrap:wrap}
+  .room-guide{padding:16px}
+  .room-guide-top{align-items:stretch;flex-direction:column}
+  .room-guide-toggle{width:100%;justify-content:center}
+  .workflow-runner-head{align-items:flex-start;flex-wrap:wrap}
+  .omx-quantum-hero{align-items:flex-start;flex-wrap:wrap}
+  .omx-quantum-live{margin-left:0}
+  .assistant-fab{right:12px;bottom:12px}
+  .assistant-panel{right:12px;bottom:72px;width:calc(100vw - 24px)}
+}
+
+/* Small phones */
+@media(max-width:420px){
+  .content{padding-left:11px;padding-right:11px}
+  header{height:56px;padding-left:11px;padding-right:11px}
+  .welcome{flex-direction:column;align-items:stretch}
+  .welcome .primary{width:100%;justify-content:center}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+  .stat{padding:11px}
+  .stat small{font-size:9px;overflow-wrap:anywhere}
+  .agents,.department-grid,.omx-auto-grid{grid-template-columns:minmax(0,1fr)}
+  .signalgrid{grid-template-columns:minmax(0,1fr)}
+  .signaltools{flex-wrap:wrap}
+  .omx-market-list{grid-template-columns:minmax(0,1fr)}
+  .omx-market-row{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  .omx-market-row>*{min-width:0;overflow-wrap:anywhere}
+  .omx-universe-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .council-grid{grid-template-columns:minmax(0,1fr)}
+  .council-verdict{align-items:flex-start;flex-direction:column}
+  .council-verdict>strong{text-align:left}
+  .workflow-approval-actions button{flex:1 1 auto;justify-content:center}
+  .assistant-suggestions{grid-template-columns:minmax(0,1fr)}
+  .room-guide h2{font-size:16px}
+}
+
+/* Respect reduced motion and avoid hover-only interactions on touch devices. */
+@media(hover:none){
+  .agent:hover,.department-card:hover{transform:none}
+}
