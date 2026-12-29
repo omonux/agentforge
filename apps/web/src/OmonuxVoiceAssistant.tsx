@@ -98,7 +98,7 @@ function needsWorkspaceCommand(prompt: string): boolean {
 export default function OmonuxVoiceAssistant() {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
-  const [turns, setTurns] = useState<Turn[]>([{ role: "assistant", text: GREETING }]);
+  const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
@@ -109,7 +109,7 @@ export default function OmonuxVoiceAssistant() {
   const [voiceMode, setVoiceMode] = useState(false);
   const [error, setError] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const [lastReply, setLastReply] = useState(GREETING);
+  const [lastReply, setLastReply] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(() => {
     try { return typeof window !== "undefined" ? window.localStorage.getItem("agentforge_assistant_conversation") : null; }
     catch { return null; }
@@ -361,7 +361,13 @@ export default function OmonuxVoiceAssistant() {
       instance.onresult = (event: any) => {
         let transcript = "";
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            const alternative = event.results[i][0];
+            const confidence = Number(alternative?.confidence);
+            // Ignore low-confidence guesses from silence, room noise, or accidental audio.
+            if (Number.isFinite(confidence) && confidence > 0 && confidence < 0.55) continue;
+            transcript += alternative?.transcript || "";
+          }
         }
         if (!transcript.trim()) return;
         if (/^(stop listening|pause voice|end voice conversation)$/i.test(transcript.trim())) {
@@ -446,8 +452,9 @@ export default function OmonuxVoiceAssistant() {
       setListening(false);
       stopSpeaking();
     }
+    // Opening the panel must be silent. Only speak after the user asks a question
+    // or explicitly presses Replay; never introduce the assistant unprompted.
     setOpen(value => !value);
-    if (!open) speak(GREETING);
   }
 
   return <>
