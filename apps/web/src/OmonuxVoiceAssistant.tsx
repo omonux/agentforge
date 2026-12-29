@@ -12,7 +12,7 @@ type AssistantReply = {
 };
 type SpeechWindow = Window & { SpeechRecognition?: any; webkitSpeechRecognition?: any };
 
-const GREETING = "Good day. I'm AgentForge. Ask me about your workspace, your paper-trading results, or a task you'd like help with.";
+const GREETING = "Good day, sir. I'm AgentForge, your AI workspace assistant, created to help you build, research, manage tasks, and review your paper-trading workspace. What are we building today?";
 
 function number(value: unknown, digits = 2): string {
   if (value == null || value === "") return "not available";
@@ -205,6 +205,23 @@ export default function OmonuxVoiceAssistant() {
     return result.result;
   }
 
+  function quickAnswer(prompt: string): string | null {
+    const normalized = prompt.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+    if (/^(hi|hello|hey|good morning|good afternoon|good evening|good day)( sir)?$/.test(normalized)) {
+      return "Good day, sir. I'm AgentForge, your AI workspace assistant. What are we building today?";
+    }
+    if (/^(what is my name|whats my name|who am i|what do you know about me)$/.test(normalized)) {
+      return "Your name is Omonu Emmanuel, sir. You created AgentForge under Omonux.";
+    }
+    if (/^(what is your name|whats your name|who are you)$/.test(normalized)) {
+      return "I'm AgentForge, your AI workspace assistant, built by Omonu Emmanuel under Omonux.";
+    }
+    if (/^(what can you do|how can you help|what do you help with)$/.test(normalized)) {
+      return "I can help manage your AgentForge workspace, plan and track tasks, research ideas, support your projects, and explain your paper-trading results. Paper-trading actions still need your confirmation.";
+    }
+    return null;
+  }
+
   async function send(value: string, confirmed = false) {
     const prompt = value.trim();
     if (!prompt || busy) return;
@@ -225,6 +242,13 @@ export default function OmonuxVoiceAssistant() {
     recognition.current?.stop();
     setListening(false);
     if (!confirmed) setTurns(previous => [...previous, { role: "user", text: prompt }]);
+    const instantReply = !confirmed ? quickAnswer(prompt) : null;
+    if (instantReply) {
+      setLastReply(instantReply);
+      setTurns(previous => [...previous, { role: "assistant", text: instantReply }]);
+      speak(instantReply);
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     try {
@@ -386,6 +410,7 @@ export default function OmonuxVoiceAssistant() {
       stopSpeaking();
     }
     setOpen(value => !value);
+    if (!open) speak(GREETING);
   }
 
   return <>
@@ -400,17 +425,17 @@ export default function OmonuxVoiceAssistant() {
       <div style={{ flex: 1 }}><strong style={{ color: "#f6ca70", fontSize: 18 }}>AgentForge · Voice Assistant</strong><div aria-live="polite" style={{ color: "#a9b2c5", fontSize: 13, marginTop: 4 }}>{busy ? "Working on your request…" : listening ? "Listening… speak naturally." : speaking ? "Speaking…" : voiceMode ? "Voice conversation is on · waiting for you to speak." : "Talk or type. Start voice conversation for hands-free back-and-forth."}</div></div>
       <button type="button" className="secondary" onClick={() => { setMuted(value => !value); if (!muted) stopSpeaking(); }} aria-label={muted ? "Enable spoken replies" : "Mute spoken replies"}>{muted ? <VolumeX size={17}/> : <Volume2 size={17}/>}</button>
     </div>
-    <div ref={conversationRef} aria-live="polite" style={{ maxHeight: 290, overflowY: "auto", padding: "12px 14px", borderRadius: 12, background: "rgba(5,9,18,.55)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+    {!voiceMode && <div ref={conversationRef} aria-live="polite" style={{ maxHeight: 290, overflowY: "auto", padding: "12px 14px", borderRadius: 12, background: "rgba(5,9,18,.55)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
       {turns.map((turn, index) => <div key={index} style={{ marginBottom: 12 }}><small style={{ color: turn.role === "assistant" ? "#f6ca70" : "#9aa8bd" }}>{turn.role === "assistant" ? "AGENTFORGE" : "YOU"}</small><div style={{ marginTop: 3 }}>{turn.text}</div></div>)}
       {busy && <div style={{ color: "#a9b2c5" }}>Preparing a response…</div>}
-    </div>
+    </div>}
     {pendingAction && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}><span style={{ flex: "1 1 220px", color: "#f6ca70", fontSize: 13 }}>This action needs your confirmation.</span><button type="button" className="primary" disabled={busy} onClick={() => void send(pendingAction, true)}><Check size={15}/> Confirm paper action</button><button type="button" className="secondary" onClick={() => { setPendingAction(null); setTurns(previous => [...previous, { role: "assistant", text: "Cancelled. No change was made." }]); }}>Cancel</button></div>}
     {error && <p role="alert" style={{ color: "#ffb4a8", marginBottom: 0 }}>{error}</p>}
     <form onSubmit={submit} style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
       <button type="button" className={voiceMode ? "primary" : "secondary"} style={voiceMode ? { background: "#a73543", borderColor: "#d45d6b" } : undefined} onClick={listen} disabled={busy && !voiceMode} aria-label={voiceMode ? "Pause voice conversation" : "Start voice conversation"}>{voiceMode ? <MicOff size={16}/> : <Mic size={16}/>} {voiceMode ? "Pause voice" : "Start voice conversation"}</button>
-      <input aria-label="Ask AgentForge" placeholder="Ask, create a draft, add a lead, or run a task…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
+      {!voiceMode && <><input aria-label="Ask AgentForge" placeholder="Ask, create a draft, add a lead, or run a task…" value={question} onChange={event => setQuestion(event.target.value)} style={{ flex: "1 1 220px", minWidth: 0, padding: 10, borderRadius: 8 }}/>
       <button type="submit" className="primary" disabled={busy || !question.trim()}><Send size={15}/> Send</button>
-      <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button>
+      <button type="button" className="secondary" onClick={() => speak(lastReply)} disabled={!speechSupported || busy}><Volume2 size={15}/> Replay</button></>}
     </form>
     <small style={{ display: "block", color: "#9aa8bd", marginTop: 10 }}>Hands-free mode listens, sends your request to AgentForge, speaks the reply, then listens again until you pause it. Keep this tab open and allow microphone access. Voice uses your browser’s speech services. Paper actions still require your confirmation; live trading and external publishing remain disabled.</small>
     </section>}
