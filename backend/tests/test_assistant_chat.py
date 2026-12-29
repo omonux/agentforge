@@ -71,3 +71,27 @@ def test_feedback_is_saved_for_review_not_automatic_training(tmp_path, monkeypat
         assert response.status_code == 200
         assert response.json()["status"] == "candidate_for_review"
         assert response.json()["automatic_training"] is False
+
+
+def test_owner_can_save_memory_and_review_feedback(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "assistant-memory-controls.db")
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        listed = client.get("/api/v1/assistant/memory")
+        assert listed.status_code == 200
+        assert any(item["memory_key"] == "owner.name" for item in listed.json()["items"])
+        saved = client.post("/api/v1/assistant/memory", json={
+            "memory_key": "owner.response_style",
+            "memory_value": "Prefer short, clear spoken answers.",
+        })
+        assert saved.status_code == 200
+        assert saved.json()["source"] == "owner-entered"
+        feedback = client.post("/api/v1/assistant/feedback", json={
+            "conversation_id": "7e8a7f31-4e18-49c9-bc93-41a3e06b4df2",
+            "rating": 2,
+            "correction": "Please keep spoken answers shorter.",
+        })
+        assert feedback.status_code == 200
+        queue = client.get("/api/v1/assistant/feedback")
+        assert queue.status_code == 200
+        assert any(item["id"] == feedback.json()["feedback_id"] for item in queue.json()["items"])
