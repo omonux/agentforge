@@ -140,6 +140,37 @@ def _account_id() -> str:
         raise ValueError("Set TICKERALL_ACCOUNT_ID in Render using the account ID returned by TickerAll")
     return account_id
 
+ 
+def resolve_broker_forex_symbol(catalog: list[str], market: str) -> str:
+    """Resolve a supported major pair to one exact broker-native symbol.
+
+    Never guess a broker symbol or silently select among ambiguous suffixes.
+    Exact names win; a small allowlist handles common broker suffixes.
+    """
+    market = market.upper()
+    if market not in PAIRS:
+        raise ValueError("Unsupported Forex pair")
+    if not isinstance(catalog, list) or any(not isinstance(x, str) for x in catalog):
+        raise ValueError("TickerAll broker symbol catalogue is unavailable or malformed")
+    exact = [x for x in catalog if x.upper() == market]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise ValueError(f"TickerAll returned duplicate exact symbols for {market}")
+    suffixes = ("PRO", "RAW", "ECN", "M", "A", "C")
+    matches = []
+    for name in catalog:
+        token = re.sub(r"[^A-Z0-9]", "", name.upper())
+        for suffix in suffixes:
+            if token.endswith(suffix) and token[:-len(suffix)] == market:
+                matches.append(name)
+                break
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple broker symbols match {market}; check the TickerAll symbol catalogue")
+    raise ValueError(f"TickerAll account does not list {market} or a supported broker suffix. Check its symbol catalogue.")
+
 
 @router.get("/status")
 def forex_status():
@@ -656,12 +687,13 @@ async def forex_candles(symbol: str, timeframe: str = "M30", hours: int = 72):
         account = await _tickerall_get("/v1/accounts/" + _account_id())
         if not isinstance(account, dict) or account.get("isDemo") is not True:
             raise ValueError("Demo-only Forex connection required")
-        # Resolve the broker's exact tradable symbol. Exness Standard demo
-        # uses the 'm' suffix; never silently substitute another instrument.
-        broker_symbol = market
-        if str(account.get("server", "")).startswith("Exness-MT5Trial"):
-            broker_symbol = market + "m"
-        payload = await _tickerall_get("/v1/accounts/" + _account_id() + "/candles",
+        # TickerAll symbols are broker-native and may carry broker-specific
+        # suffixes. Discover the catalogue instead of guessing from server name.
+        account_id = _account_id()
+        catalogue = await _tickerall_get("/v1/accounts/" + account_id + "/symbols")
+        available = catalogue.get("symbols") if isinstance(catalogue, dict) else None
+        broker_symbol = resolve_broker_forex_symbol(available, market)
+        payload = await _tickerall_get("/v1/accounts/" + account_id + "/candles",
                                        {"symbol": broker_symbol, "timeframe": timeframe, "hours": hours})
         if not isinstance(payload, dict) or not isinstance(payload.get("candles"), list):
             raise ValueError("TickerAll candle response invalid")
@@ -670,12 +702,34 @@ async def forex_candles(symbol: str, timeframe: str = "M30", hours: int = 72):
         bars = payload["candles"]
         if len(bars) < 30:
             raise ValueError("Insufficient Forex candles for analysis")
-        # Last bar is forming: never use it as closed evidence.
+        # TickerAll documents Unix seconds, but accept ISO-8601 timestamps too.
         seconds = {"M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}[timeframe]
         now = time.time()
-        closed = [b for b in bars if isinstance(b, dict) and
-                  isinstance(b.get("timestamp"), (int, float)) and
-                  b["timestamp"] + seconds <= now]
+        closed = []
+        for bar in bars:
+            if not isinstance(bar, dict):
+                raise ValueError("TickerAll returned a malformed Forex candle")
+            raw_timestamp = bar.get("timestamp")
+            if isinstance(raw_timestamp, bool) or raw_timestamp is None:
+                raise ValueError("TickerAll Forex candle timestamp is invalid")
+            try:
+                if isinstance(raw_timestamp, (int, float)):
+                    stamp = float(raw_timestamp)
+                    if not math.isfinite(stamp):
+                        raise ValueError
+                    if stamp > 1e11:
+                        stamp /= 1000
+                elif isinstance(raw_timestamp, str):
+                    parsed = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        raise ValueError
+                    stamp = parsed.astimezone(timezone.utc).timestamp()
+                else:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("TickerAll Forex candle timestamp is invalid") from None
+            if stamp + seconds <= now:
+                closed.append({**bar, "timestamp": stamp})
         if len(closed) < 30 or now - (closed[-1]["timestamp"] + seconds) > 2 * seconds:
             raise ValueError("Forex closed candles stale or insufficient")
         return {"symbol": market, "broker_symbol": broker_symbol, "timeframe": timeframe,
