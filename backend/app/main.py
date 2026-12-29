@@ -1838,6 +1838,20 @@ async def workspace_assistant_command(req:WorkspaceAssistantRequest):
  """Authenticated, allowlisted workspace commands. Never execute live exchange orders."""
  import re
  q=req.message.lower().strip()
+ # Persist only facts the owner explicitly asks AgentForge to remember.
+ memory_match = re.match(r"^(?:please\\s+)?(?:remember(?:\\s+that)?|don['’]t\\s+forget(?:\\s+that)?|save\\s+to\\s+memory(?:\\s+that)?)\\s*:?\\s*(.{3,1000})$", req.message.strip(), re.I)
+ if memory_match:
+  memory_value = memory_match.group(1).strip()
+  if re.search(r"\\b(password|passphrase|api[_ -]?key|access[_ -]?token|secret|private key|recovery phrase)\\b", memory_value, re.I):
+   return {"kind":"result","message":"I won't store passwords, API keys, tokens, private keys, or recovery phrases in assistant memory."}
+  memory_key = "owner.note." + hashlib.sha256(memory_value.casefold().encode()).hexdigest()[:16]
+  ensure_assistant_chat_tables()
+  with db() as conn:
+   conn.execute(
+    "INSERT INTO assistant_chat_memory(memory_key,memory_value,source,confidence,updated) VALUES(?,?,?,?,?) ON CONFLICT(memory_key) DO UPDATE SET memory_value=excluded.memory_value,source=excluded.source,confidence=excluded.confidence,updated=excluded.updated",
+    (memory_key,memory_value,"owner-explicit-memory-request",1.0,stamp()),
+   )
+  return {"kind":"result","message":"I'll remember that for future AgentForge conversations.","data":{"memory_key":memory_key,"saved":True}}
  # Exchange Testnet requests take precedence over generic orchestration and paper-trading intents.
  if re.search(r"\b(binance|bybit|okx)\b",q) and re.search(r"\b(testnet|spot test|exchange test)\b",q):
   return await run_workspace_agent(req.message)
