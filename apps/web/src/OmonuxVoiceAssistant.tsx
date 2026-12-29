@@ -270,7 +270,7 @@ export default function OmonuxVoiceAssistant() {
     }
   }
 
-  function startRecognition() {
+  async function startRecognition() {
     if (!voiceModeRef.current || busyRef.current || speakingRef.current) return;
     const w = window as SpeechWindow;
     const SpeechRecognition = w.SpeechRecognition || w.webkitSpeechRecognition;
@@ -280,7 +280,22 @@ export default function OmonuxVoiceAssistant() {
       setVoiceMode(false);
       return;
     }
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setError("Microphone access requires a secure HTTPS page and a browser that supports microphone permissions. Open the official AgentForge HTTPS address.");
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      return;
+    }
+
+    let stream: MediaStream | undefined;
     try {
+      // Request the actual microphone permission from this explicit user action
+      // before starting Web Speech recognition.
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(track => track.stop());
+      stream = undefined;
+      if (!voiceModeRef.current || busyRef.current || speakingRef.current) return;
+
       const instance = new SpeechRecognition();
       recognition.current = instance;
       instance.lang = navigator.language || "en-US";
@@ -308,12 +323,17 @@ export default function OmonuxVoiceAssistant() {
       instance.onerror = (event: any) => {
         setListening(false);
         const reason = event.error;
+        const messages: Record<string, string> = {
+          "not-allowed": "Chrome's speech recognizer denied microphone use. Check the site permission and Windows microphone privacy settings.",
+          "service-not-allowed": "Microphone permission was granted, but Chrome's speech-recognition service is blocked or unavailable. Try updating Chrome and checking browser/network restrictions.",
+          "audio-capture": "Chrome could not capture audio. Check that the microphone is connected, enabled, and not being used exclusively by another app.",
+          "network": "Chrome's speech-recognition service could not connect. Check your internet connection and try again.",
+          "no-speech": "I couldn't detect speech. Check the microphone input level and try again."
+        };
+        if (reason !== "no-speech" && reason !== "aborted") setError(messages[reason] || "Voice recognition stopped unexpectedly. Try again or type your request.");
         if (reason === "not-allowed" || reason === "service-not-allowed" || reason === "audio-capture") {
-          setError(reason === "audio-capture" ? "No microphone was detected. Connect or enable a microphone and try again." : "Microphone permission or speech recognition was blocked. Allow microphone access for this site.");
           voiceModeRef.current = false;
           setVoiceMode(false);
-        } else if (reason !== "no-speech" && reason !== "aborted") {
-          setError(reason === "network" ? "Speech recognition needs an internet connection. Check your connection and try again." : "I couldn't hear that clearly. Please try again.");
         }
       };
       instance.onend = () => {
@@ -321,8 +341,17 @@ export default function OmonuxVoiceAssistant() {
         if (voiceModeRef.current && !busyRef.current && !speakingRef.current) scheduleNextListeningTurn();
       };
       instance.start();
-    } catch {
-      setError("Could not start the microphone. Check browser permission and try again.");
+    } catch (cause) {
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      const name = cause instanceof DOMException ? cause.name : "";
+      const messages: Record<string, string> = {
+        "NotAllowedError": "Chrome or Windows denied microphone access. Check Chrome's site permission and Windows Settings > Privacy & security > Microphone.",
+        "NotFoundError": "No microphone was found. Connect or enable a microphone, then try again.",
+        "NotReadableError": "The microphone is busy or unavailable. Close other apps using it, then try again.",
+        "OverconstrainedError": "The selected microphone cannot satisfy the browser audio request. Choose another input device in Chrome.",
+        "SecurityError": "The browser blocked microphone access. Confirm AgentForge is open over HTTPS and microphone access is enabled."
+      };
+      setError(messages[name] || "AgentForge could not open the microphone. Check Chrome and Windows microphone settings, then try again.");
       setListening(false);
       voiceModeRef.current = false;
       setVoiceMode(false);
