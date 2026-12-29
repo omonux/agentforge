@@ -70,39 +70,77 @@ export default function AgentVoiceWidget() {
     window.speechSynthesis.speak(utterance);
   }
 
-  function toggleListening() {
+  async function toggleListening() {
     if (listening) {
       recognitionRef.current?.stop();
       setListening(false);
       return;
     }
+
     const w = window as any;
     const SpeechRecognition = w.SpeechRecognition || w.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setError("Voice input is not supported in this browser. Try Chrome or Edge, or type your request.");
+      setError("Voice input is not supported in this browser. Try the latest Chrome or Edge, or type your request.");
       return;
     }
+    if (!window.isSecureContext) {
+      setError("Voice input requires a secure HTTPS connection. Open AgentForge using its https:// address.");
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("This browser cannot request microphone access. Update Chrome or check that AgentForge is open over HTTPS.");
+      return;
+    }
+
     setError("");
-    const recognition = new SpeechRecognition();
-    recognition.lang = navigator.language || "en-US";
-    recognition.interimResults = false;
-    recognition.continuous = false;
-    recognition.onstart = () => setListening(true);
-    recognition.onresult = (event: any) => {
-      let finalText = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript;
-        if (event.results[i].isFinal) finalText += transcript;
+    let stream: MediaStream | undefined;
+    try {
+      // Request microphone permission directly from this user-initiated click.
+      // SpeechRecognition can otherwise fail without showing Chrome's permission prompt.
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(track => track.stop());
+
+      const recognition = new SpeechRecognition();
+      recognition.lang = navigator.language || "en-US";
+      recognition.interimResults = false;
+      recognition.continuous = false;
+      recognition.onstart = () => setListening(true);
+      recognition.onresult = (event: any) => {
+        let finalText = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) finalText += transcript;
+        }
+        if (finalText.trim()) { setQuestion(finalText.trim()); void askAgent(finalText.trim()); }
+      };
+      recognition.onerror = (event: any) => {
+        const messages: Record<string, string> = {
+          "not-allowed": "Chrome denied microphone access. Open the site controls beside the address bar, set Microphone to Allow, then reload AgentForge.",
+          "service-not-allowed": "The browser's speech-recognition service is blocked or unavailable. Microphone access is granted, but Chrome speech recognition cannot start. Try the latest Chrome or Edge and check browser/network restrictions.",
+          "audio-capture": "The microphone is unavailable or being used exclusively by another app. Close other recording apps and check the Windows input device.",
+          "no-speech": "I didn't detect speech. Check your microphone input level and try again.",
+          "network": "The browser speech-recognition service could not connect. Check your internet connection and try again."
+        };
+        setError(messages[event.error] || "Voice recognition stopped unexpectedly. Check microphone access and try again.");
+        setListening(false);
+      };
+      recognition.onend = () => setListening(false);
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (cause) {
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      const name = cause instanceof DOMException ? cause.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setError("Chrome or Windows denied microphone access. Allow Microphone for https://agentforge-omonux.onrender.com in Chrome site settings, then reload.");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setError("No microphone was found. Select your Realtek microphone in Windows sound settings and try again.");
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
+        setError("The microphone is busy or unavailable. Close Sound Recorder, WhatsApp, or other apps using it, then try again.");
+      } else {
+        setError("AgentForge could not open the microphone. Check Chrome's site permission and your Windows microphone settings, then try again.");
       }
-      if (finalText.trim()) { setQuestion(finalText.trim()); void askAgent(finalText.trim()); }
-    };
-    recognition.onerror = (event: any) => {
-      setError(event.error === "not-allowed" ? "Microphone permission was blocked. Allow microphone access in your browser." : "I couldn't hear that clearly. Please try again or type your request.");
       setListening(false);
-    };
-    recognition.onend = () => setListening(false);
-    recognitionRef.current = recognition;
-    try { recognition.start(); } catch { setError("Could not start the microphone. Check microphone permissions and try again."); setListening(false); }
+    }
   }
 
   async function askAgent(promptValue: string, confirmed = false) {
