@@ -46,38 +46,60 @@ def _rate_limit_seconds(response: httpx.Response) -> float:
 
 
 async def _load_binance_candles(key: tuple) -> list[dict[str, Any]]:
+    """Fetch closed candles with a read-only mirror fallback.
+
+    A venue rate-limit response is authoritative: stop immediately and enter
+    cooldown rather than retrying another host. Other host/network failures
+    may use Binance's public data mirror. No stale cache is returned on error.
+    """
     global _BINANCE_COOLDOWN_UNTIL
     symbol, interval, limit = key
+    hosts = (BINANCE, "https://data-api.binance.vision")
+    last_error: Exception | None = None
     async with _BINANCE_SEMAPHORE:
         if time.monotonic() < _BINANCE_COOLDOWN_UNTIL:
             raise ValueError("Binance candle rate-limit cooldown active; no fresh candle data available")
         async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get(
-                f"{BINANCE}/api/v3/klines",
-                params={"symbol": symbol, "interval": interval, "limit": limit},
-            )
-            if response.status_code in (429, 418):
-                _BINANCE_COOLDOWN_UNTIL = time.monotonic() + _rate_limit_seconds(response)
-                raise ValueError("Binance candle rate limit reached; cooling down before new requests")
-            response.raise_for_status()
-            raw = response.json()
-        if not isinstance(raw, list) or len(raw) < 2:
-            raise ValueError("Binance returned insufficient candle data")
-        closed = raw[:-1]
-        candles = [
-            {"time": int(row[0]), "open": float(row[1]),
-             "high": float(row[2]), "low": float(row[3]),
-             "close": float(row[4]), "volume": float(row[5]),
-             "close_time": int(row[6])}
-            for row in closed
-        ]
-        # Never cache failures. Cached candles are only reused for a short period.
-        _CANDLE_CACHE[key] = (time.monotonic() + _CANDLE_TTL_SECONDS, candles)
-        if len(_CANDLE_CACHE) > 500:
-            for old_key, (expires, _) in list(_CANDLE_CACHE.items()):
-                if expires <= time.monotonic():
-                    _CANDLE_CACHE.pop(old_key, None)
-        return candles
+            for host in hosts:
+                try:
+                    response = await client.get(
+                        f"{host}/api/v3/klines",
+                        params={"symbol": symbol, "interval": interval, "limit": limit},
+                    )
+                    if response.status_code in (429, 418):
+                        _BINANCE_COOLDOWN_UNTIL = time.monotonic() + _rate_limit_seconds(response)
+                        raise ValueError("Binance candle rate limit reached; cooling down before new requests")
+                    response.raise_for_status()
+                    raw = response.json()
+                    if not isinstance(raw, list) or len(raw) < 2:
+                        raise ValueError("Binance returned insufficient candle data")
+                    closed = raw[:-1]
+                    candles = [
+                        {"time": int(row[0]), "open": float(row[1]),
+                         "high": float(row[2]), "low": float(row[3]),
+                         "close": float(row[4]), "volume": float(row[5]),
+                         "close_time": int(row[6])}
+                        for row in closed
+                    ]
+                    # Never cache failures. Cached candles are only reused for a short period.
+                    _CANDLE_CACHE[key] = (time.monotonic() + _CANDLE_TTL_SECONDS, candles)
+                    if len(_CANDLE_CACHE) > 500:
+                        for old_key, (expires, _) in list(_CANDLE_CACHE.items()):
+                            if expires <= time.monotonic():
+                                _CANDLE_CACHE.pop(old_key, None)
+                    return candles
+                except ValueError as exc:
+                    # Preserve the hard rate-limit circuit breaker and invalid-data errors.
+                    if "rate limit" in str(exc).lower():
+                        raise
+                    last_error = exc
+                except httpx.HTTPError as exc:
+                    last_error = exc
+        if isinstance(last_error, httpx.HTTPStatusError):
+            raise last_error
+        if last_error:
+            raise last_error
+        raise ValueError("No Binance candle-data host returned usable data")
 
 
 async def fetch_candles(symbol: str, interval: str = "30m", limit: int = 120) -> list[dict[str, Any]]:
