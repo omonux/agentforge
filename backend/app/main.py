@@ -911,24 +911,37 @@ async def omonux_signals(symbols: str = "BTCUSDT,ETHUSDT,SOLUSDT", interval: str
   raise HTTPException(400, str(exc)) from exc
 
  async def read_signal(symbol):
-  errors = []
-  for venue, timeout in (("binance", 6), ("bybit", 6), ("coinbase", 6)):
+  # Query venues concurrently so a slow primary provider does not consume
+  # the full timeout budget before a healthy fallback is tried.
+  async def read_venue(venue, timeout=6):
    try:
     if venue == "coinbase":
-     product, candles = await asyncio.wait_for(fetch_coinbase_research_candles(symbol, interval, 120), timeout=timeout)
+     product, candles = await asyncio.wait_for(
+      fetch_coinbase_research_candles(symbol, interval, 120), timeout=timeout)
      signal = build_signal(symbol, candles)
      signal["source"] = f"Coinbase {product} · USD research proxy"
-     return signal
-    candles = await asyncio.wait_for(fetch_market_candles(venue, symbol, interval, 120), timeout=timeout)
+     return signal, None
+    candles = await asyncio.wait_for(
+     fetch_market_candles(venue, symbol, interval, 120), timeout=timeout)
     signal = build_signal(symbol, candles)
     signal["source"] = f"{venue.title()} Spot closed candles"
-    return signal
+    return signal, None
    except httpx.HTTPStatusError as exc:
-    errors.append(f"{venue.title()} HTTP {exc.response.status_code}")
-   except (httpx.RequestError, TimeoutError):
-    errors.append(f"{venue.title()} data unavailable or timed out")
+    return None, f"{venue.title()} HTTP {exc.response.status_code}"
+   except (httpx.RequestError, TimeoutError, asyncio.TimeoutError):
+    return None, f"{venue.title()} data unavailable or timed out"
    except ValueError as exc:
-    errors.append(f"{venue.title()}: {exc}")
+    return None, f"{venue.title()}: {exc}"
+
+  venues = ("binance", "bybit", "coinbase")
+  outcomes = await asyncio.gather(*(read_venue(venue) for venue in venues))
+  errors = []
+  # Preserve deterministic source preference: Binance, then Bybit, then Coinbase.
+  for result, error in outcomes:
+   if result is not None:
+    return result
+   if error:
+    errors.append(error)
   return {"symbol": symbol, "status": "unavailable", "error": "; ".join(errors)}
 
  results = await asyncio.gather(*(read_signal(symbol) for symbol in requested))
