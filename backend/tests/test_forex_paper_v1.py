@@ -127,3 +127,34 @@ def test_tickerall_upstream_diagnostics_are_safe_and_actionable():
     assert "HTTP 429" in detail
     assert "25 seconds" in detail
     assert "private broker response" not in detail
+
+ 
+def test_resolve_broker_forex_symbol_uses_exact_native_catalogue():
+    from app.omonux_forex import resolve_broker_forex_symbol
+    assert resolve_broker_forex_symbol(["EURUSDm", "GBPUSD.a", "USDJPY"], "EURUSD") == "EURUSDm"
+    assert resolve_broker_forex_symbol(["EURUSDm", "GBPUSD.a", "USDJPY"], "GBPUSD") == "GBPUSD.a"
+    assert resolve_broker_forex_symbol(["EURUSDm", "GBPUSD.a", "USDJPY"], "USDJPY") == "USDJPY"
+
+
+def test_resolve_broker_forex_symbol_rejects_ambiguous_or_missing_catalogue():
+    from app.omonux_forex import resolve_broker_forex_symbol
+    with pytest.raises(ValueError, match="Multiple broker symbols"):
+        resolve_broker_forex_symbol(["EURUSDm", "EURUSD.a"], "EURUSD")
+    with pytest.raises(ValueError, match="does not list"):
+        resolve_broker_forex_symbol(["GBPUSD", "USDJPY"], "EURUSD")
+
+
+def test_forex_normalizer_accepts_iso8601_candle_timestamps():
+    from app.omonux_forex_intelligence import normalize_forex_candles
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows = []
+    for index in range(40):
+        price = 1.1 + index * 0.0001
+        rows.append({
+            "timestamp": (start + timedelta(minutes=30 * index)).isoformat().replace("+00:00", "Z"),
+            "open": price, "high": price + 0.0002, "low": price - 0.0002,
+            "close": price + 0.0001, "tickVolume": 100,
+        })
+    result = normalize_forex_candles(rows)
+    assert len(result) == 40
+    assert result[-1]["time"] > result[0]["time"]
