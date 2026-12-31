@@ -10,6 +10,10 @@ AgentForge is a private, single-owner AI operations workspace. OMONUX is its tra
 - **Billing foundation:** Paystack card checkout and OPay hosted BankCard checkout, signed callbacks, server-side transaction verification and payment/subscription records. Billing is disabled by default.
 - **Security:** owner sign-in, HttpOnly session cookie, CSRF protection, login throttling and encrypted integration secrets.
 
+## Condor AI trading integration
+
+See [the staged Condor integration and Operator rollout plan](docs/CONDOR_AGENTFORGE_INTEGRATION.md). Condor is deployed separately from AgentForge; the integration remains read-only until the dedicated service, private networking, authentication, and safety tests are complete.
+
 ## OMONUX twelve-agent trading council
 
 The OMONUX trading workspace includes twelve specialist AI reviews. A paper-trade candidate requires all twelve valid responses, at least eight BUY votes, no more than one SELL vote and no critical veto. The scheduler polls every five minutes but runs the twelve-agent council only once per new completed 30-minute candle, preventing repeated scans of unchanged data. The council cannot place live orders. See [the council design and safety policy](docs/OMONUX_12_AGENT_COUNCIL.md).
