@@ -40,6 +40,8 @@ _ALLOWED = {"BUY", "SELL", "HOLD"}
 # smaller concurrency limits, which caused the council to time out in bursts.
 # With two independent routes, the cap scales while keeping load balanced.
 COUNCIL_MAX_CONCURRENCY_PER_PROVIDER = 5
+# Compatibility alias for older diagnostics/tests; the runtime cap is provider-aware.
+COUNCIL_MAX_CONCURRENCY = COUNCIL_MAX_CONCURRENCY_PER_PROVIDER
 COUNCIL_REQUEST_TIMEOUT_SECONDS = 25
 # Three waves may be needed with one route. Each specialist gets two bounded
 # attempts plus at most the provider's capped Retry-After delay.
@@ -269,7 +271,7 @@ async def _run_specialist(
     name: str,
     task: str,
     evidence: dict[str, Any],
-    provider_semaphores: list[asyncio.Semaphore],
+    semaphore: asyncio.Semaphore | list[asyncio.Semaphore],
     direction: str = "BUY",
     market_type: str = "crypto",
     backup_provider: tuple[str, str, str] | None = None,
@@ -315,7 +317,8 @@ async def _run_specialist(
             provider_index = (provider_slot + attempt - 1) % len(providers)
             request_base, request_key, request_model = providers[provider_index]
             request_payload = {**payload, "model": request_model}
-            async with provider_semaphores[provider_index]:
+            provider_semaphore = semaphore[provider_index] if isinstance(semaphore, list) else semaphore
+            async with provider_semaphore:
                 response = await client.post(
                     request_base.rstrip("/") + "/chat/completions",
                     headers={"Authorization": "Bearer " + request_key},
