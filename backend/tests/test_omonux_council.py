@@ -142,10 +142,10 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
     ):
         nonlocal active, peak
         provider_slots.append(provider_slot)
-        async with semaphore:
+        async with semaphore[provider_slot]:
             active += 1
             peak = max(peak, active)
-            if peak == len(SPECIALISTS):
+            if peak == 10:
                 all_started.set()
             try:
                 await asyncio.wait_for(all_started.wait(), timeout=1.0)
@@ -170,7 +170,7 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
         backup_provider=("https://backup.example/v1", "backup-key", "backup-model"),
     ))
 
-    assert peak == 12
+    assert peak == 10
     assert provider_slots.count(0) == 6
     assert provider_slots.count(1) == 6
     assert result["provider_health"]["provider_count"] == 2

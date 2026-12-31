@@ -967,3 +967,14 @@ def test_manual_council_blocks_when_primary_market_data_is_unavailable(tmp_path,
         response = client.post("/api/v1/trading/agents/scan", json={"symbol": "BTCUSDT", "timeframe": "30m"})
     assert response.status_code == 503
     assert "Binance market data is unavailable" in response.json()["detail"]
+
+
+def test_council_concurrency_scales_with_independent_provider_routes():
+    from app.omonux_council import _provider_concurrency
+
+    # A single provider is kept below the observed five-request capacity.
+    assert _provider_concurrency(1) == 5
+    # Two independent providers can safely serve two bounded groups.
+    assert _provider_concurrency(2) == 10
+    # Never exceed the twelve independent specialists.
+    assert _provider_concurrency(3) == 12
