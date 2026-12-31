@@ -12,6 +12,7 @@ import random
 import re
 import time
 from datetime import timezone
+from urllib.parse import urlparse
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -265,7 +266,17 @@ async def _run_specialist(
     semaphore: asyncio.Semaphore,
     direction: str = "BUY",
     market_type: str = "crypto",
+    backup_provider: tuple[str, str, str] | None = None,
+    provider_slot: int = 0,
 ) -> dict[str, Any]:
+    providers = [(base_url, api_key, model)]
+    if backup_provider and all(backup_provider):
+        backup_base, backup_key, backup_model = backup_provider
+        primary_host = (urlparse(base_url).hostname or "").lower()
+        backup_host = (urlparse(backup_base).hostname or "").lower()
+        if primary_host and backup_host and primary_host != backup_host:
+            providers.append((backup_base, backup_key, backup_model))
+    provider_slot = provider_slot % len(providers)
     system = (
         f"You are the {name}, one independent specialist in a twelve-agent {market_type} market research council. "
         f"{task} You are an analyst, not an execution system. Never invent market/news/order-book data. "
@@ -296,10 +307,12 @@ async def _run_specialist(
         for attempt in range(1, COUNCIL_MAX_ATTEMPTS + 1):
             attempts = attempt
             try:
+                request_base, request_key, request_model = providers[(provider_slot + attempt - 1) % len(providers)]
+                request_payload = {**payload, "model": request_model}
                 response = await client.post(
-                    base_url.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": "Bearer " + api_key},
-                    json=payload,
+                    request_base.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": "Bearer " + request_key},
+                    json=request_payload,
                 )
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
@@ -311,14 +324,29 @@ async def _run_specialist(
                 raise
             except (httpx.HTTPError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
                 retryable = _is_retryable(exc)
-                if not retryable or attempt >= COUNCIL_MAX_ATTEMPTS:
-                    raise SpecialistFailure(_failure_category(exc), attempts) from exc
                 response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
-                delay = _retry_delay_seconds(response, attempt)
-                # Never retry earlier than the provider asks, and never sleep
-                # beyond the council's bounded recovery window.
-                if delay > COUNCIL_MAX_RETRY_AFTER_SECONDS:
+                provider_specific_rejection = (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and (
+                        exc.response.status_code in {401, 403, 404}
+                        or _provider_error_code(exc) in _PERMANENT_PROVIDER_CODES
+                    )
+                )
+                malformed_provider_response = isinstance(exc, (ValueError, KeyError, TypeError))
+                can_fail_over = len(providers) > 1 and (
+                    provider_specific_rejection or malformed_provider_response
+                )
+                if (not retryable and not can_fail_over) or attempt >= COUNCIL_MAX_ATTEMPTS:
                     raise SpecialistFailure(_failure_category(exc), attempts) from exc
+                delay = _retry_delay_seconds(response, attempt) if retryable else 0.0
+                # A provider's long Retry-After applies to that provider, not to
+                # an independently configured backup. Fail over immediately
+                # rather than leaving the specialist idle until the council ends.
+                if delay > COUNCIL_MAX_RETRY_AFTER_SECONDS:
+                    if len(providers) > 1:
+                        delay = 0.0
+                    else:
+                        raise SpecialistFailure(_failure_category(exc), attempts) from exc
                 await asyncio.sleep(delay)
     raise SpecialistFailure("INTERNAL_ERROR", attempts)
 
@@ -365,6 +393,7 @@ async def run_council(
     multi_timeframe_candles: dict[str, list[dict[str, Any]]] | None = None,
     market_type: str = "crypto",
     strategy_prompt: str = "",
+    backup_provider: tuple[str, str, str] | None = None,
 ) -> dict[str, Any]:
     """Run all twelve specialists; incomplete councils remain blocked."""
     if not (base_url and api_key and model):
@@ -379,9 +408,14 @@ async def run_council(
     async with httpx.AsyncClient(timeout=timeout) as client:
         tasks = [
             asyncio.create_task(
-                _run_specialist(client, base_url, api_key, model, sid, name, task, evidence, semaphore, signal["side"], market_type)
+                _run_specialist(
+                    client, base_url, api_key, model, sid, name, task, evidence,
+                    semaphore, signal["side"], market_type,
+                    backup_provider=backup_provider,
+                    provider_slot=index % (2 if backup_provider and all(backup_provider) else 1),
+                )
             )
-            for sid, name, task in SPECIALISTS
+            for index, (sid, name, task) in enumerate(SPECIALISTS)
         ]
         done, pending = await asyncio.wait(tasks, timeout=COUNCIL_TOTAL_DEADLINE_SECONDS)
         for task in pending:
@@ -435,6 +469,16 @@ async def run_council(
         "request_timeout_seconds": COUNCIL_REQUEST_TIMEOUT_SECONDS,
         "council_deadline_seconds": COUNCIL_TOTAL_DEADLINE_SECONDS,
         "max_concurrency": COUNCIL_MAX_CONCURRENCY,
+        "backup_failover_enabled": bool(
+            backup_provider and all(backup_provider)
+            and (urlparse(base_url).hostname or "").lower()
+            != (urlparse(backup_provider[0]).hostname or "").lower()
+        ),
+        "provider_count": 2 if (
+            backup_provider and all(backup_provider)
+            and (urlparse(base_url).hostname or "").lower()
+            != (urlparse(backup_provider[0]).hostname or "").lower()
+        ) else 1,
     }
     return {
         "symbol": symbol,
