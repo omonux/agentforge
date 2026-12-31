@@ -35,13 +35,13 @@ Required configuration is held only in the hosting provider's encrypted environm
 - `HUMMINGBOT_API_BASE_URL`: private Hummingbot API URL reachable from the backend.
 - `HUMMINGBOT_API_USERNAME` and `HUMMINGBOT_API_PASSWORD`: dedicated API credentials, stored as encrypted secrets.
 
-Initial Operator capabilities should be read-only:
-- Check private Hummingbot API reachability and authentication.
-- List configured account names and connector names, without returning credential values.
-- Read portfolio and active bot status only after owner authorization.
-- Show a link to the Condor Workspace, never embed its unauthenticated local-mode UI.
+Implemented first read-only Operator capability (`GET /api/v1/condor/status`):
+- Check Hummingbot API reachability and HTTP Basic authentication.
+- Return only the API version and counts of configured accounts/connectors; do not return account names, credential values, balances or portfolio data.
+- Apply a short request timeout and return sanitized status categories.
+- Show Condor agent runtime as `not_verified`; the Hummingbot API status is not proof that the separate Condor Telegram/agent process is running.
 
-Do not infer that a healthy Hummingbot API means Condor's agent loop is running. Report each service independently.
+The Operator panel is present but requires `HUMMINGBOT_API_BASE_URL`, `HUMMINGBOT_API_USERNAME` and `HUMMINGBOT_API_PASSWORD` in the backend environment before it can connect. `CONDOR_WORKSPACE_URL` is only tracked as a configuration-presence flag; no unauthenticated dashboard is embedded.
 
 ### Stage 2 — controlled coordination
 
