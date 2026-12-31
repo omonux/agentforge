@@ -41,7 +41,8 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
    {health&&<div className="stats">
     <div className="stat"><small>Provider health</small><strong>{String(health.status||"unknown").toUpperCase()}</strong></div>
     <div className="stat"><small>Specialists online</small><strong>{health.specialists_completed}/{health.specialists_total}</strong></div>
-    <div className="stat"><small>Retries recovered</small><strong>{health.retries_used}</strong></div>
+    <div className="stat"><small>Retry attempts</small><strong>{health.retries_attempted??health.retries_used??0}</strong></div>
+    <div className="stat"><small>Retries recovered</small><strong>{health.retries_recovered??0}</strong></div>
     <div className="stat"><small>Specialists unavailable</small><strong>{health.specialists_failed}</strong></div>
    </div>}
    <div className="stats">
