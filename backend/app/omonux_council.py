@@ -269,7 +269,7 @@ async def _run_specialist(
     name: str,
     task: str,
     evidence: dict[str, Any],
-    semaphore: asyncio.Semaphore,
+    provider_semaphores: list[asyncio.Semaphore],
     direction: str = "BUY",
     market_type: str = "crypto",
     backup_provider: tuple[str, str, str] | None = None,
@@ -309,12 +309,13 @@ async def _run_specialist(
     }
     started = time.monotonic()
     attempts = 0
-    async with semaphore:
-        for attempt in range(1, COUNCIL_MAX_ATTEMPTS + 1):
-            attempts = attempt
-            try:
-                request_base, request_key, request_model = providers[(provider_slot + attempt - 1) % len(providers)]
-                request_payload = {**payload, "model": request_model}
+    for attempt in range(1, COUNCIL_MAX_ATTEMPTS + 1):
+        attempts = attempt
+        try:
+            provider_index = (provider_slot + attempt - 1) % len(providers)
+            request_base, request_key, request_model = providers[provider_index]
+            request_payload = {**payload, "model": request_model}
+            async with provider_semaphores[provider_index]:
                 response = await client.post(
                     request_base.rstrip("/") + "/chat/completions",
                     headers={"Authorization": "Bearer " + request_key},
@@ -417,13 +418,13 @@ async def run_council(
         if primary_host and backup_host and primary_host != backup_host:
             provider_count = 2
     max_concurrency = _provider_concurrency(provider_count)
-    semaphore = asyncio.Semaphore(max_concurrency)
+    provider_semaphores = [asyncio.Semaphore(COUNCIL_MAX_CONCURRENCY_PER_PROVIDER) for _ in range(provider_count)]
     async with httpx.AsyncClient(timeout=timeout) as client:
         tasks = [
             asyncio.create_task(
                 _run_specialist(
                     client, base_url, api_key, model, sid, name, task, evidence,
-                    semaphore, signal["side"], market_type,
+                    provider_semaphores, signal["side"], market_type,
                     backup_provider=backup_provider,
                     provider_slot=index % (2 if backup_provider and all(backup_provider) else 1),
                 )
