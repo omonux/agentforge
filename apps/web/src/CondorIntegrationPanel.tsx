@@ -30,7 +30,7 @@ export default function CondorIntegrationPanel() {
   }
 
   const apiStatus = data?.hummingbot_api?.status || "not_checked";
-  const label = (value: string) => value.replaceAll("_", " ");
+  const label = (value: string) => value.replace(/_/g, " ");
   return <section className="operator-panel" aria-labelledby="condor-integration-title">
     <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
       <div><h3 id="condor-integration-title">Condor · Hummingbot connection</h3><p style={{fontSize:12,color:"var(--muted,#9eacc0)",margin:"5px 0 0"}}>Read-only service check. No bot controls or order actions are exposed.</p></div>
