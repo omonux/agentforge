@@ -139,14 +139,15 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
         evidence, semaphore, direction="BUY", market_type="crypto",
     ):
         nonlocal active, peak
-        active += 1
-        peak = max(peak, active)
-        if peak == len(SPECIALISTS):
-            all_started.set()
-        try:
-            await asyncio.wait_for(all_started.wait(), timeout=1.0)
-        finally:
-            active -= 1
+        async with semaphore:
+            active += 1
+            peak = max(peak, active)
+            if peak == len(SPECIALISTS):
+                all_started.set()
+            try:
+                await asyncio.wait_for(all_started.wait(), timeout=1.0)
+            finally:
+                active -= 1
         return {
             "id": specialist_id, "name": name, "stance": "BUY",
             "confidence": 80, "reason": "Test vote.", "evidence": ["test"],
