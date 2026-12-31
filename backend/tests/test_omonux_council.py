@@ -137,6 +137,7 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
     async def fake_run_specialist(
         client, base_url, api_key, model, specialist_id, name, task,
         evidence, semaphore, direction="BUY", market_type="crypto",
+        backup_provider=None, provider_slot=0,
     ):
         nonlocal active, peak
         async with semaphore:
@@ -171,3 +172,53 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
     assert result["provider_health"]["retries_attempted"] == 12
     assert result["provider_health"]["retries_recovered"] == 12
     assert result["provider_health"]["retries_used"] == 12
+
+
+
+def test_specialist_fails_over_to_independent_backup_provider():
+    import asyncio
+    import httpx
+    from app.omonux_council import _run_specialist
+
+    class FakeClient:
+        def __init__(self):
+            self.urls = []
+
+        async def post(self, url, headers, json):
+            self.urls.append(url)
+            if "primary.example" in url:
+                request = httpx.Request("POST", url)
+                return httpx.Response(
+                    429, request=request,
+                    headers={"retry-after": "30"},
+                    json={"error": {"code": "rate_limit_exceeded"}},
+                )
+            request = httpx.Request("POST", url)
+            return httpx.Response(
+                200, request=request,
+                json={"choices": [{"message": {"content": (
+                    '{"stance":"BUY","confidence":80,"reason":"Backup provider responded.",'
+                    '"evidence":["completed candle evidence"],"veto":false}'
+                )}}]},
+            )
+
+    async def run():
+        client = FakeClient()
+        semaphore = asyncio.Semaphore(12)
+        vote = await _run_specialist(
+            client, "https://primary.example/v1", "primary-key", "primary-model",
+            "trend", "Trend Analyst", "Assess trend.", {"symbol": "BTCUSDT"},
+            semaphore, "BUY", "crypto",
+            backup_provider=("https://backup.example/v1", "backup-key", "backup-model"),
+            provider_slot=0,
+        )
+        return client, vote
+
+    client, vote = asyncio.run(run())
+    assert client.urls == [
+        "https://primary.example/v1/chat/completions",
+        "https://backup.example/v1/chat/completions",
+    ]
+    assert vote["status"] == "completed"
+    assert vote["attempts"] == 2
+    assert vote["stance"] == "BUY"
