@@ -35,14 +35,15 @@ SPECIALISTS = [
 
 _ALLOWED = {"BUY", "SELL", "HOLD"}
 
-# Start all twelve independent specialist requests in the same fan-out.
-# A six-request semaphore created two waves: slow retries in wave one consumed
-# most of the 70s council deadline, cancelling specialists still waiting in wave
-# two. Twelve slots remove that artificial queue. The deadline covers two 25s
-# attempts plus the maximum 12s provider Retry-After and a small scheduling margin.
-COUNCIL_MAX_CONCURRENCY = 12
+# Bound concurrent requests per provider. A single configured route must not
+# receive twelve simultaneous completions: providers commonly enforce much
+# smaller concurrency limits, which caused the council to time out in bursts.
+# With two independent routes, the cap scales while keeping load balanced.
+COUNCIL_MAX_CONCURRENCY_PER_PROVIDER = 5
 COUNCIL_REQUEST_TIMEOUT_SECONDS = 25
-COUNCIL_TOTAL_DEADLINE_SECONDS = 75
+# Three waves may be needed with one route. Each specialist gets two bounded
+# attempts plus at most the provider's capped Retry-After delay.
+COUNCIL_TOTAL_DEADLINE_SECONDS = 190
 COUNCIL_MAX_ATTEMPTS = 2
 COUNCIL_RETRY_BASE_SECONDS = 0.5
 COUNCIL_MAX_RETRY_AFTER_SECONDS = 12.0
@@ -404,7 +405,14 @@ async def run_council(
         raise ValueError("The council requires at least 40 completed candles.")
     evidence = _market_evidence(symbol, timeframe, candles, signal, multi_timeframe_candles, market_type, strategy_prompt)
     timeout = httpx.Timeout(COUNCIL_REQUEST_TIMEOUT_SECONDS, connect=5.0)
-    semaphore = asyncio.Semaphore(COUNCIL_MAX_CONCURRENCY)
+    provider_count = 1
+    if backup_provider and all(backup_provider):
+        primary_host = (urlparse(base_url).hostname or "").lower()
+        backup_host = (urlparse(backup_provider[0]).hostname or "").lower()
+        if primary_host and backup_host and primary_host != backup_host:
+            provider_count = 2
+    max_concurrency = min(len(SPECIALISTS), COUNCIL_MAX_CONCURRENCY_PER_PROVIDER * provider_count)
+    semaphore = asyncio.Semaphore(max_concurrency)
     async with httpx.AsyncClient(timeout=timeout) as client:
         tasks = [
             asyncio.create_task(
@@ -468,17 +476,13 @@ async def run_council(
         },
         "request_timeout_seconds": COUNCIL_REQUEST_TIMEOUT_SECONDS,
         "council_deadline_seconds": COUNCIL_TOTAL_DEADLINE_SECONDS,
-        "max_concurrency": COUNCIL_MAX_CONCURRENCY,
+        "max_concurrency": max_concurrency,
         "backup_failover_enabled": bool(
             backup_provider and all(backup_provider)
             and (urlparse(base_url).hostname or "").lower()
             != (urlparse(backup_provider[0]).hostname or "").lower()
         ),
-        "provider_count": 2 if (
-            backup_provider and all(backup_provider)
-            and (urlparse(base_url).hostname or "").lower()
-            != (urlparse(backup_provider[0]).hostname or "").lower()
-        ) else 1,
+        "provider_count": provider_count,
     }
     return {
         "symbol": symbol,
