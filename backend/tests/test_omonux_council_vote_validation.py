@@ -97,6 +97,10 @@ def test_all_twelve_specialists_can_complete_with_bounded_parallelism(monkeypatc
     assert result["completed_agents"] == 12
     assert len(result["agents"]) == 12
     assert result["errors"] == []
+    assert result["provider_health"]["status"] == "healthy"
+    assert result["provider_health"]["specialists_completed"] == 12
+    assert result["provider_health"]["specialists_failed"] == 0
+    assert all(agent["attempts"] == 1 for agent in result["agents"])
     assert result["approved"] is True
     assert _FakeCouncilClient.instances[0].max_active == omonux_council.COUNCIL_MAX_CONCURRENCY
     assert _FakeCouncilClient.instances[0].max_active <= 6
@@ -160,3 +164,50 @@ def test_retry_after_longer_than_budget_is_not_shortened():
     httpx = __import__("httpx")
     response = httpx.Response(429, headers={"retry-after": "60"})
     assert _retry_delay_seconds(response, 1) > 12
+
+
+
+def test_specialist_retries_temporary_503_and_reports_attempt_count(monkeypatch):
+    import httpx
+    from app import omonux_council
+
+    class Response:
+        def __init__(self, status_code):
+            self.status_code = status_code
+            self.headers = {}
+            self.request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("temporary overload", request=self.request,
+                                            response=httpx.Response(
+                                                self.status_code, request=self.request,
+                                                json={"error": {"code": "server_is_overloaded"}}
+                                            ))
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps(valid_vote())}}]}
+
+    class Client:
+        def __init__(self):
+            self.calls = 0
+
+        async def post(self, *args, **kwargs):
+            self.calls += 1
+            return Response(503 if self.calls == 1 else 200)
+
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(omonux_council.asyncio, "sleep", no_wait)
+    client = Client()
+    vote = asyncio.run(omonux_council._run_specialist(
+        client, "https://provider.example/v1", "test-key", "test-model",
+        "trend", "Trend Analyst", "Assess trend", {"latest_price": 100},
+        asyncio.Semaphore(1), "BUY", "crypto",
+    ))
+    assert client.calls == 2
+    assert vote["attempts"] == 2
+    assert vote["status"] == "completed"
+    assert vote["stance"] == "BUY"
+    assert vote["latency_ms"] >= 0
