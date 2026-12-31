@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { apiFetch, API } from "./api";
 import { Activity, AlertOctagon, CheckCircle2, CircleAlert, RefreshCw, ShieldCheck } from "lucide-react";
 
@@ -18,7 +19,7 @@ async function readStatus(path: string) {
   return payload;
 }
 
-function StatePill({ good, warning, children }: { good?: boolean; warning?: boolean; children: React.ReactNode }) {
+function StatePill({ good, warning, children }: { good?: boolean; warning?: boolean; children: ReactNode }) {
   const background = good ? "rgba(45,170,112,.14)" : warning ? "rgba(220,160,55,.14)" : "rgba(130,145,165,.13)";
   const color = good ? "#72d6a5" : warning ? "#f0c36d" : "var(--muted,#9eacc0)";
   return <span style={{ display: "inline-flex", alignItems: "center", borderRadius: 999, padding: "4px 9px", background, color, fontSize: 11, fontWeight: 800, textTransform: "capitalize" }}>{children}</span>;
