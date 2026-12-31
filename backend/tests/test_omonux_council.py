@@ -124,3 +124,49 @@ def test_execution_gate_fails_closed(signal, summary):
     assert gate["candidate_status"] == "BLOCKED"
     assert gate["manual_review_eligible"] is False
     assert gate["automatic_live_orders_authorized"] is False
+
+
+def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(monkeypatch):
+    import asyncio
+    import app.omonux_council as council
+
+    active = 0
+    peak = 0
+    all_started = asyncio.Event()
+
+    async def fake_run_specialist(
+        client, base_url, api_key, model, specialist_id, name, task,
+        evidence, semaphore, direction="BUY", market_type="crypto",
+    ):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if peak == len(SPECIALISTS):
+            all_started.set()
+        try:
+            await asyncio.wait_for(all_started.wait(), timeout=1.0)
+        finally:
+            active -= 1
+        return {
+            "id": specialist_id, "name": name, "stance": "BUY",
+            "confidence": 80, "reason": "Test vote.", "evidence": ["test"],
+            "veto": False, "status": "completed", "attempts": 2,
+            "latency_ms": 100,
+        }
+
+    monkeypatch.setattr(council, "_run_specialist", fake_run_specialist)
+    candles = [
+        {"time": i, "open": 10, "high": 11, "low": 9, "close": 10, "volume": 100}
+        for i in range(50)
+    ]
+
+    result = asyncio.run(council.run_council(
+        "BTCUSDT", "30m", candles, {"side": "BUY"},
+        "https://provider.example/v1", "test-key", "test-model",
+    ))
+
+    assert peak == 12
+    assert result["provider_health"]["specialists_completed"] == 12
+    assert result["provider_health"]["retries_attempted"] == 12
+    assert result["provider_health"]["retries_recovered"] == 12
+    assert result["provider_health"]["retries_used"] == 12
