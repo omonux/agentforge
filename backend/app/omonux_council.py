@@ -327,34 +327,34 @@ async def _run_specialist(
                 vote["attempts"] = attempts
                 vote["latency_ms"] = round((time.monotonic() - started) * 1000)
                 return vote
-            except asyncio.CancelledError:
-                raise
-            except (httpx.HTTPError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
-                retryable = _is_retryable(exc)
-                response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
-                provider_specific_rejection = (
-                    isinstance(exc, httpx.HTTPStatusError)
-                    and (
-                        exc.response.status_code in {401, 403, 404}
-                        or _provider_error_code(exc) in _PERMANENT_PROVIDER_CODES
-                    )
+        except asyncio.CancelledError:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            retryable = _is_retryable(exc)
+            response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+            provider_specific_rejection = (
+                isinstance(exc, httpx.HTTPStatusError)
+                and (
+                    exc.response.status_code in {401, 403, 404}
+                    or _provider_error_code(exc) in _PERMANENT_PROVIDER_CODES
                 )
-                malformed_provider_response = isinstance(exc, (ValueError, KeyError, TypeError))
-                can_fail_over = len(providers) > 1 and (
-                    provider_specific_rejection or malformed_provider_response
-                )
-                if (not retryable and not can_fail_over) or attempt >= COUNCIL_MAX_ATTEMPTS:
+            )
+            malformed_provider_response = isinstance(exc, (ValueError, KeyError, TypeError))
+            can_fail_over = len(providers) > 1 and (
+                provider_specific_rejection or malformed_provider_response
+            )
+            if (not retryable and not can_fail_over) or attempt >= COUNCIL_MAX_ATTEMPTS:
+                raise SpecialistFailure(_failure_category(exc), attempts) from exc
+            delay = _retry_delay_seconds(response, attempt) if retryable else 0.0
+            # A provider's long Retry-After applies to that provider, not to
+            # an independently configured backup. Fail over immediately
+            # rather than leaving the specialist idle until the council ends.
+            if delay > COUNCIL_MAX_RETRY_AFTER_SECONDS:
+                if len(providers) > 1:
+                    delay = 0.0
+                else:
                     raise SpecialistFailure(_failure_category(exc), attempts) from exc
-                delay = _retry_delay_seconds(response, attempt) if retryable else 0.0
-                # A provider's long Retry-After applies to that provider, not to
-                # an independently configured backup. Fail over immediately
-                # rather than leaving the specialist idle until the council ends.
-                if delay > COUNCIL_MAX_RETRY_AFTER_SECONDS:
-                    if len(providers) > 1:
-                        delay = 0.0
-                    else:
-                        raise SpecialistFailure(_failure_category(exc), attempts) from exc
-                await asyncio.sleep(delay)
+            await asyncio.sleep(delay)
     raise SpecialistFailure("INTERNAL_ERROR", attempts)
 
 
