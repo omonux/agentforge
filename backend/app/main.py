@@ -236,6 +236,8 @@ async def life(app):
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
 from . import connect_api
 app.include_router(connect_api.router)
+from .condor_integration import router as condor_integration_router
+app.include_router(condor_integration_router)
 from .omonux_spot_testnet_auto import router as spot_testnet_auto_router
 app.include_router(spot_testnet_auto_router)
 app.include_router(omonux_research_router)
