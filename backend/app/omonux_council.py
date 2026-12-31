@@ -56,6 +56,11 @@ _PERMANENT_PROVIDER_CODES = {
 }
 
 
+def _provider_concurrency(provider_count: int) -> int:
+    """Limit each configured provider to five concurrent council requests."""
+    return min(len(SPECIALISTS), COUNCIL_MAX_CONCURRENCY_PER_PROVIDER * max(1, int(provider_count)))
+
+
 class SpecialistFailure(Exception):
     """Safe, structured failure metadata for one specialist request."""
 
@@ -411,7 +416,7 @@ async def run_council(
         backup_host = (urlparse(backup_provider[0]).hostname or "").lower()
         if primary_host and backup_host and primary_host != backup_host:
             provider_count = 2
-    max_concurrency = min(len(SPECIALISTS), COUNCIL_MAX_CONCURRENCY_PER_PROVIDER * provider_count)
+    max_concurrency = _provider_concurrency(provider_count)
     semaphore = asyncio.Semaphore(max_concurrency)
     async with httpx.AsyncClient(timeout=timeout) as client:
         tasks = [
