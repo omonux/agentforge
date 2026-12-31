@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
+import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -30,11 +34,116 @@ SPECIALISTS = [
 
 _ALLOWED = {"BUY", "SELL", "HOLD"}
 
-# Keep provider fan-out bounded while allowing all twelve analysts to finish
-# within the council's total deadline under normal provider latency.
+# Keep fan-out bounded and give both waves enough time to finish. Temporary
+# provider failures receive one bounded retry; permanent quota/auth/model errors
+# are surfaced immediately rather than wasting time or API credits.
 COUNCIL_MAX_CONCURRENCY = 6
-COUNCIL_REQUEST_TIMEOUT_SECONDS = 20
-COUNCIL_TOTAL_DEADLINE_SECONDS = 45
+COUNCIL_REQUEST_TIMEOUT_SECONDS = 25
+COUNCIL_TOTAL_DEADLINE_SECONDS = 70
+COUNCIL_MAX_ATTEMPTS = 2
+COUNCIL_RETRY_BASE_SECONDS = 0.5
+COUNCIL_MAX_RETRY_AFTER_SECONDS = 12.0
+
+_PERMANENT_PROVIDER_CODES = {
+    "insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted",
+    "organization_usage_limit_exceeded", "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+    "invalid_api_key", "model_not_found", "billing_not_active",
+}
+
+
+class SpecialistFailure(Exception):
+    """Safe, structured failure metadata for one specialist request."""
+
+    def __init__(self, category: str, attempts: int):
+        self.category = category
+        self.attempts = attempts
+        super().__init__(category)
+
+
+def _provider_error_code(exc: BaseException) -> str | None:
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return None
+    try:
+        payload = exc.response.json()
+        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        if isinstance(error, dict):
+            code = error.get("code") or error.get("type")
+            return str(code).lower() if code else None
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def _failure_category(exc: BaseException) -> str:
+    if isinstance(exc, SpecialistFailure):
+        return exc.category
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError, asyncio.TimeoutError)):
+        return "TIMEOUT"
+    if isinstance(exc, httpx.ConnectError):
+        return "CONNECTION_ERROR"
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = _provider_error_code(exc)
+        if code in _PERMANENT_PROVIDER_CODES:
+            return "BILLING_OR_CONFIGURATION"
+        status = exc.response.status_code
+        if status == 429:
+            return "RATE_LIMIT"
+        if status >= 500:
+            return "PROVIDER_UNAVAILABLE"
+        if status in (401, 403):
+            return "AUTHORIZATION_ERROR"
+        if status == 404:
+            return "MODEL_OR_ENDPOINT_NOT_FOUND"
+        return "PROVIDER_HTTP_ERROR"
+    if isinstance(exc, (ValueError, KeyError, json.JSONDecodeError)):
+        return "INVALID_RESPONSE"
+    if isinstance(exc, asyncio.CancelledError):
+        return "COUNCIL_DEADLINE"
+    return "INTERNAL_ERROR"
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError)):
+        return True
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    response = exc.response
+    if response.headers.get("x-should-retry", "").lower() == "false":
+        return False
+    if _provider_error_code(exc) in _PERMANENT_PROVIDER_CODES:
+        return False
+    return response.status_code in {408, 409, 425, 429, 500, 502, 503, 504}
+
+
+def _retry_delay_seconds(response: httpx.Response | None, attempt: int) -> float:
+    """Honor provider retry hints, otherwise use capped exponential backoff + jitter."""
+    if response is not None:
+        retry_ms = response.headers.get("retry-after-ms")
+        if retry_ms:
+            try:
+                delay = float(retry_ms) / 1000
+                if 0 <= delay <= COUNCIL_MAX_RETRY_AFTER_SECONDS:
+                    return delay
+                return COUNCIL_MAX_RETRY_AFTER_SECONDS + 1
+            except ValueError:
+                pass
+        retry_after = response.headers.get("retry-after")
+        if retry_after:
+            try:
+                delay = float(retry_after)
+            except ValueError:
+                try:
+                    parsed = parsedate_to_datetime(retry_after)
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    delay = parsed.timestamp() - time.time()
+                except (TypeError, ValueError, OverflowError):
+                    delay = -1
+            if delay >= 0:
+                return delay if delay <= COUNCIL_MAX_RETRY_AFTER_SECONDS else COUNCIL_MAX_RETRY_AFTER_SECONDS + 1
+    base = min(COUNCIL_RETRY_BASE_SECONDS * (2 ** max(0, attempt - 1)), 4.0)
+    return base + random.uniform(0, base * 0.25)
 
 
 def _market_evidence(symbol: str, timeframe: str, candles: list[dict[str, Any]], signal: dict[str, Any], multi_timeframe_candles: dict[str, list[dict[str, Any]]] | None = None, market_type: str = "crypto", strategy_prompt: str = "") -> dict[str, Any]:
@@ -170,23 +279,46 @@ async def _run_specialist(
         "Use confidence as an evidence-quality score, never as a probability of profit. "
         "Set veto=true only for a critical risk that should block even a majority vote."
     )
+    payload = {
+        "model": model,
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(evidence, separators=(",", ":"))},
+        ],
+    }
+    started = time.monotonic()
+    attempts = 0
     async with semaphore:
-        response = await client.post(
-        base_url.rstrip("/") + "/chat/completions",
-        headers={"Authorization": "Bearer " + api_key},
-        json={
-            "model": model,
-            "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": json.dumps(evidence, separators=(",", ":"))},
-            ],
-        },
-    )
-    response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"]
-    return _parse_vote(content, specialist_id, name)
+        for attempt in range(1, COUNCIL_MAX_ATTEMPTS + 1):
+            attempts = attempt
+            try:
+                response = await client.post(
+                    base_url.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": "Bearer " + api_key},
+                    json=payload,
+                )
+                response.raise_for_status()
+                content = response.json()["choices"][0]["message"]["content"]
+                vote = _parse_vote(content, specialist_id, name)
+                vote["attempts"] = attempts
+                vote["latency_ms"] = round((time.monotonic() - started) * 1000)
+                return vote
+            except asyncio.CancelledError:
+                raise
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                retryable = _is_retryable(exc)
+                if not retryable or attempt >= COUNCIL_MAX_ATTEMPTS:
+                    raise SpecialistFailure(_failure_category(exc), attempts) from exc
+                response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+                delay = _retry_delay_seconds(response, attempt)
+                # Never retry earlier than the provider asks, and never sleep
+                # beyond the council's bounded recovery window.
+                if delay > COUNCIL_MAX_RETRY_AFTER_SECONDS:
+                    raise SpecialistFailure(_failure_category(exc), attempts) from exc
+                await asyncio.sleep(delay)
+    raise SpecialistFailure("INTERNAL_ERROR", attempts)
 
 
 def build_execution_gate(signal: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
@@ -232,7 +364,7 @@ async def run_council(
     market_type: str = "crypto",
     strategy_prompt: str = "",
 ) -> dict[str, Any]:
-    """Run all twelve specialists; fail closed if any specialist fails."""
+    """Run all twelve specialists; incomplete councils remain blocked."""
     if not (base_url and api_key and model):
         raise RuntimeError("AI provider is not configured; the twelve-agent council cannot run.")
     if market_type not in {"crypto", "forex", "stock"}:
@@ -241,8 +373,6 @@ async def run_council(
         raise ValueError("The council requires at least 40 completed candles.")
     evidence = _market_evidence(symbol, timeframe, candles, signal, multi_timeframe_candles, market_type, strategy_prompt)
     timeout = httpx.Timeout(COUNCIL_REQUEST_TIMEOUT_SECONDS, connect=5.0)
-    # Twelve specialists need two bounded waves, not six waves under the
-    # 45-second council deadline. A failed/rate-limited vote still blocks approval.
     semaphore = asyncio.Semaphore(COUNCIL_MAX_CONCURRENCY)
     async with httpx.AsyncClient(timeout=timeout) as client:
         tasks = [
@@ -251,60 +381,72 @@ async def run_council(
             )
             for sid, name, task in SPECIALISTS
         ]
-        try:
-            _, pending = await asyncio.wait(tasks, timeout=COUNCIL_TOTAL_DEADLINE_SECONDS)
-        finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        results = [TimeoutError("Council deadline exceeded") if task in pending else result
-                   for task, result in zip(tasks, results)]
+        done, pending = await asyncio.wait(tasks, timeout=COUNCIL_TOTAL_DEADLINE_SECONDS)
+        for task in pending:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = [
+            SpecialistFailure("COUNCIL_DEADLINE", 0) if task in pending else result
+            for task, result in zip(tasks, results)
+        ]
 
     votes: list[dict[str, Any]] = []
     errors: list[str] = []
+    failure_details: list[dict[str, Any]] = []
     for (sid, name, _), result in zip(SPECIALISTS, results):
         if isinstance(result, BaseException):
-            if isinstance(result, httpx.HTTPStatusError):
-                status = result.response.status_code
-                category = ""
-                try:
-                    payload = result.response.json()
-                    upstream = payload.get("error", {}) if isinstance(payload, dict) else {}
-                    code = (upstream.get("code") or upstream.get("type")) if isinstance(upstream, dict) else None
-                    if code in {"insufficient_quota", "rate_limit_exceeded", "billing_hard_limit_reached", "invalid_api_key", "model_not_found"}:
-                        category = f" ({code})"
-                except (ValueError, TypeError):
-                    pass
-                errors.append(f"{sid}: AI provider HTTP {status}{category}")
-            else:
-                errors.append(f"{sid}: {type(result).__name__}")
+            category = _failure_category(result)
+            attempts = result.attempts if isinstance(result, SpecialistFailure) else 0
+            errors.append(f"{sid}: {category}")
+            failure_details.append({"id": sid, "category": category, "attempts": attempts})
+            # A failed analyst did not cast a veto. Missing votes still block
+            # consensus through the explicit all-twelve-completed requirement.
             votes.append({
                 "id": sid, "name": name, "stance": "HOLD", "confidence": 0,
-                "reason": "Agent unavailable; no vote was counted.", "evidence": [],
-                "veto": True, "status": "failed",
+                "reason": "Agent unavailable; no vote was counted.",
+                "evidence": [], "veto": False, "status": "failed",
+                "failure_category": category, "attempts": attempts,
             })
         else:
             votes.append(result)
 
     summary = summarize_votes(votes, signal["side"])
+    completed = summary["completed_agents"]
+    failed = len(SPECIALISTS) - completed
+    retry_count = sum(max(0, int(vote.get("attempts", 1)) - 1) for vote in votes)
+    provider_health = {
+        "status": "healthy" if failed == 0 else ("degraded" if completed else "unavailable"),
+        "specialists_total": len(SPECIALISTS),
+        "specialists_completed": completed,
+        "specialists_failed": failed,
+        "retries_used": retry_count,
+        "failure_categories": {
+            category: sum(1 for item in failure_details if item["category"] == category)
+            for category in sorted({item["category"] for item in failure_details})
+        },
+        "request_timeout_seconds": COUNCIL_REQUEST_TIMEOUT_SECONDS,
+        "council_deadline_seconds": COUNCIL_TOTAL_DEADLINE_SECONDS,
+        "max_concurrency": COUNCIL_MAX_CONCURRENCY,
+    }
     return {
         "symbol": symbol,
         "timeframe": timeframe,
         **summary,
         "errors": errors,
+        "failure_details": failure_details,
+        "provider_health": provider_health,
         "agents": votes,
         "evidence_timestamp_ms": candles[-1]["time"],
         "strategy_prompt_included": bool(strategy_prompt.strip()),
         "execution": "manual_review_only_no_automatic_live_orders",
         "execution_gate": build_execution_gate(signal, summary),
-        "notice": "The council creates a candidate decision packet only. Exchange checks and explicit human confirmation remain mandatory; no AI vote can place a live order.",
+        "notice": "The council creates a candidate decision packet only. Exchange checks and explicit human confirmation remain mandatory; no AI vote can place orders.",
     }
 
 
 def summarize_votes(votes: list[dict[str, Any]], direction: str = "BUY") -> dict[str, Any]:
     counts = {stance: sum(1 for vote in votes if vote["stance"] == stance and vote["status"] == "completed") for stance in _ALLOWED}
-    vetoes = [vote["id"] for vote in votes if vote["veto"]]
+    vetoes = [vote["id"] for vote in votes if vote["status"] == "completed" and vote["veto"]]
     completed = sum(vote["status"] == "completed" for vote in votes)
     buy_votes = counts["BUY"]
     sell_votes = counts["SELL"]

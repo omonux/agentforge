@@ -20,7 +20,7 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
   }catch(err){onNotice(err instanceof Error?err.message:"Twelve-agent scan failed");}
   finally{B(false);}
  }
- const council=result?.council, counts=council?.vote_counts;
+ const council=result?.council, counts=council?.vote_counts, health=council?.provider_health;
  return <section id="omx-agent-council" className="panel omx-council">
   <div className="portfoliohead"><div><h3><Users size={17}/> Twelve-agent trading council</h3><small>12 specialist reviews · deterministic signal gate · guarded Spot review</small></div><span className="status">AI COUNCIL</span></div>
   <div className="omx-auto-warning"><ShieldCheck size={16}/> The agents analyze the setup and produce a decision packet. A passing result can proceed to manual Spot order review; the agents cannot submit live orders. Missing votes or any critical veto blocks it.</div>
@@ -38,6 +38,12 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
     <div><small>COUNCIL CONCLUSION</small><h4>{council.execution_gate?.manual_review_eligible?"ELIGIBLE FOR MANUAL SPOT REVIEW":"NO TRADE — SETUP BLOCKED"}</h4><p>{council.buy_consensus_percent}% buy consensus · {council.completed_agents}/12 agents completed</p></div>
     <strong>{council.vote_counts.BUY} BUY<br/>{council.vote_counts.SELL} SELL<br/>{council.vote_counts.HOLD} HOLD</strong>
    </div>
+   {health&&<div className="stats">
+    <div className="stat"><small>Provider health</small><strong>{String(health.status||"unknown").toUpperCase()}</strong></div>
+    <div className="stat"><small>Specialists online</small><strong>{health.specialists_completed}/{health.specialists_total}</strong></div>
+    <div className="stat"><small>Retries recovered</small><strong>{health.retries_used}</strong></div>
+    <div className="stat"><small>Specialists unavailable</small><strong>{health.specialists_failed}</strong></div>
+   </div>}
    <div className="stats">
     <div className="stat"><small>Technical signal</small><strong>{result.technical_signal.side}</strong></div>
     <div className="stat"><small>Signal score</small><strong>{result.technical_signal.confidence}%</strong></div>
@@ -45,10 +51,10 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
     <div className="stat"><small>Required BUY votes</small><strong>{council.required_buy_votes}/12</strong></div>
    </div>
    {council.vetoes?.length>0&&<div className="omx-auto-warning"><AlertTriangle size={15}/> Critical veto from: {council.vetoes.join(", ")}</div>}
-   {council.errors?.length>0&&<div className="omx-auto-warning"><AlertTriangle size={15}/> Some agents failed: {council.errors.join("; ")}</div>}
+   {council.errors?.length>0&&<div className="omx-auto-warning"><AlertTriangle size={15}/> Some analysts were unavailable and did not cast votes: {council.errors.join("; ")}. This is a provider/availability failure, not a market-risk veto.</div>}
    <div className="council-votes">{council.agents.map((agent:any,i:number)=><article className="council-vote" key={agent.id}>
     <div><span>{String(i+1).padStart(2,"0")}</span><b>{agent.name}</b><em className={"vote-"+agent.stance.toLowerCase()}>{agent.status==="failed"?"FAILED":agent.stance}</em></div>
-    <p>{agent.reason}</p>{agent.evidence?.length>0&&<ul>{agent.evidence.map((fact:string,index:number)=><li key={index}>{fact}</li>)}</ul>}<small>{agent.confidence}% confidence{agent.veto?" · CRITICAL VETO":""}</small>
+    <p>{agent.reason}</p>{agent.evidence?.length>0&&<ul>{agent.evidence.map((fact:string,index:number)=><li key={index}>{fact}</li>)}</ul>}<small>{agent.status==="failed"?`${agent.failure_category||"UNAVAILABLE"} · ${agent.attempts??0} attempts · NO VOTE COUNTED`:`${agent.confidence}% confidence · ${agent.attempts??1} attempt(s) · ${agent.latency_ms??0}ms${agent.veto?" · CRITICAL VETO":""}`}</small>
    </article>)}</div>
    <div className="omx-auto-warning"><ShieldCheck size={14}/> {council.execution_gate?.required_next_step||council.notice}</div><div className="guard"><ShieldCheck size={14}/> AI decisions never submit orders. Any order still requires a fresh exchange preview, account and permission checks, risk limits, and your explicit confirmation. Evidence uses completed public candles; order-book depth, funding, open interest and verified news are not currently supplied.</div>
   </div>}
