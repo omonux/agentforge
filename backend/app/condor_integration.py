@@ -97,10 +97,12 @@ async def condor_integration_status():
                 },
                 "capabilities": ["read_status", "list_account_count", "list_connector_count"],
             }
-    except (httpx.TimeoutException, httpx.ConnectError):
-        api_status = "timeout" if "Timeout" in type(__import__("sys").exc_info()[1]).__name__ else "unavailable"
-    except (httpx.RequestError, ValueError):
+    except httpx.TimeoutException:
+        api_status = "timeout"
+    except httpx.RequestError:
         api_status = "unavailable"
+    except (ValueError, TypeError):
+        api_status = "invalid_response"
 
     return {
         "configured": True,
