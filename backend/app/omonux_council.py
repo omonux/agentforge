@@ -329,7 +329,10 @@ async def _run_specialist(
                     isinstance(exc, httpx.HTTPStatusError)
                     and exc.response.status_code in {401, 403, 404}
                 )
-                can_fail_over = len(providers) > 1 and provider_specific_rejection
+                malformed_provider_response = isinstance(exc, (ValueError, KeyError, TypeError))
+                can_fail_over = len(providers) > 1 and (
+                    provider_specific_rejection or malformed_provider_response
+                )
                 if (not retryable and not can_fail_over) or attempt >= COUNCIL_MAX_ATTEMPTS:
                     raise SpecialistFailure(_failure_category(exc), attempts) from exc
                 delay = _retry_delay_seconds(response, attempt) if retryable else 0.0
