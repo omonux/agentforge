@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import weakref
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -45,6 +46,33 @@ class ProviderState:
 
 _states: dict[str, ProviderState] = {}
 _state_lock = asyncio.Lock()
+# Reuse keep-alive connections instead of opening a fresh TCP/TLS connection
+# for every AI call. Keep clients scoped to their event loop (also test-safe).
+_clients: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+async def _get_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            limits=httpx.Limits(
+                max_connections=40,
+                max_keepalive_connections=20,
+                keepalive_expiry=30.0,
+            ),
+            timeout=httpx.Timeout(45.0, connect=8.0),
+        )
+        _clients[loop] = client
+    return client
+
+
+async def close_client() -> None:
+    """Close the current app event loop's pooled HTTP client at shutdown."""
+    loop = asyncio.get_running_loop()
+    client = _clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 class ProviderFailure(Exception):
@@ -63,12 +91,13 @@ def _state_key(provider: Provider) -> str:
 
 async def _request(provider: Provider, messages: list[dict], temperature: float, timeout: float) -> str:
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                provider.endpoint,
-                headers={"Authorization": "Bearer " + provider.api_key},
-                json={"model": provider.model, "temperature": temperature, "messages": messages},
-            )
+        client = await _get_client()
+        response = await client.post(
+            provider.endpoint,
+            headers={"Authorization": "Bearer " + provider.api_key},
+            json={"model": provider.model, "temperature": temperature, "messages": messages},
+            timeout=timeout,
+        )
     except (httpx.TimeoutException, httpx.NetworkError) as exc:
         raise ProviderFailure(provider, "request timed out or the provider could not be reached", True, 20) from exc
     except httpx.RequestError as exc:

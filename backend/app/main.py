@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from .ai_provider_router import Provider as AIProvider, complete as complete_with_failover, status as ai_provider_status
+from .ai_provider_router import Provider as AIProvider, complete as complete_with_failover, status as ai_provider_status, close_client as close_ai_http_client
 from .web_research import WebResearchUnavailable, format_source_list, is_web_research_request, requires_live_web, search_and_read_web
 from .agent_orchestrator import (
  create_orchestration as create_agent_orchestration,
@@ -233,6 +233,7 @@ async def life(app):
   for task in (mt5_demo_safety_task,forex_research_task,scheduler,fast_monitor_scheduler,live_scheduler,workflow_scheduler,orchestration_scheduler,spot_testnet_auto_task,youtube_telegram_task,commerce_task,alpaca_task,alpaca_crypto_task):
    try: await task
    except asyncio.CancelledError: pass
+  await close_ai_http_client()
 app=FastAPI(title="AgentForge API",version="0.1.0",lifespan=life)
 from . import connect_api
 app.include_router(connect_api.router)
@@ -315,7 +316,7 @@ async def ask_model(agent,prompt):
   )},
   {"role":"user","content":prompt},
  ]
- answer,_provider=await complete_with_failover(primary,backup,messages,temperature=0.3,timeout=90)
+ answer,_provider=await complete_with_failover(primary,backup,messages,temperature=0.3,timeout=45)
  return answer
 
 
@@ -1950,13 +1951,13 @@ async def assistant_chat(req: AssistantChatRequest):
   raise HTTPException(400, "Invalid conversation identifier.")
  ensure_assistant_chat_tables()
  with db() as conn:
-  memory_rows = conn.execute("SELECT memory_key,memory_value,source,confidence FROM assistant_chat_memory ORDER BY memory_key").fetchall()
+  memory_rows = conn.execute("SELECT memory_key,memory_value,source,confidence FROM assistant_chat_memory ORDER BY updated DESC LIMIT 20").fetchall()
   prior_rows = conn.execute(
-   "SELECT role,content FROM assistant_chat_messages WHERE conversation_id=? ORDER BY created DESC,id DESC LIMIT 12",
+   "SELECT role,content FROM assistant_chat_messages WHERE conversation_id=? ORDER BY created DESC,id DESC LIMIT 8",
    (conversation_id,),
   ).fetchall()
- memory_lines = [f"- {row['memory_key']}: {row['memory_value']} (source: {row['source']}; confidence: {row['confidence']})" for row in memory_rows]
- history = [{"role": row["role"], "content": row["content"]} for row in reversed(prior_rows) if row["role"] in ("user","assistant")]
+ memory_lines = [f"- {row['memory_key']}: {str(row['memory_value'])[:600]} (source: {row['source']}; confidence: {row['confidence']})" for row in memory_rows]
+ history = [{"role": row["role"], "content": str(row["content"])[-3000:]} for row in reversed(prior_rows) if row["role"] in ("user","assistant")]
  with db() as conn:
   conn.execute(
    "INSERT INTO assistant_chat_messages(id,conversation_id,role,content,created) VALUES(?,?,?,?,?)",
