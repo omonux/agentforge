@@ -132,6 +132,7 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
 
     active = 0
     peak = 0
+    provider_slots = []
     all_started = asyncio.Event()
 
     async def fake_run_specialist(
@@ -140,6 +141,7 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
         backup_provider=None, provider_slot=0,
     ):
         nonlocal active, peak
+        provider_slots.append(provider_slot)
         async with semaphore:
             active += 1
             peak = max(peak, active)
@@ -165,9 +167,14 @@ def test_council_fans_out_all_twelve_specialists_without_a_queued_second_wave(mo
     result = asyncio.run(council.run_council(
         "BTCUSDT", "30m", candles, {"side": "BUY"},
         "https://provider.example/v1", "test-key", "test-model",
+        backup_provider=("https://backup.example/v1", "backup-key", "backup-model"),
     ))
 
     assert peak == 12
+    assert provider_slots.count(0) == 6
+    assert provider_slots.count(1) == 6
+    assert result["provider_health"]["provider_count"] == 2
+    assert result["provider_health"]["backup_failover_enabled"] is True
     assert result["provider_health"]["specialists_completed"] == 12
     assert result["provider_health"]["retries_attempted"] == 12
     assert result["provider_health"]["retries_recovered"] == 12
