@@ -31,7 +31,7 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
    </div>
    <button className="primary" disabled={busy}><Bot size={15}/>{busy?"Running 12 specialist agents…":"Run 12-agent analysis"}</button>
   </form>
-  {busy&&<div className="guard"><Activity size={14}/> Each specialist sends a separate analysis request to the same configured AI provider/model. This can take a little time and uses provider API tokens; these are not twelve separately hosted models.</div>}
+  {busy&&<div className="guard"><Activity size={14}/> Each specialist sends a separate analysis request. When an independent backup AI provider is configured, requests are distributed across both providers and can fail over if one is unavailable. This uses provider API tokens; these are not twelve separately hosted models.</div>}
   {!result&&<div className="council-grid">{defaultAgents.map((name,i)=><div className="council-agent" key={name}><span>{String(i+1).padStart(2,"0")}</span><b>{name}</b><em>READY</em></div>)}</div>}
   {council&&<div className="council-result">
    <div className={"council-verdict "+(council.approved?"approved":"blocked")}>
@@ -41,6 +41,7 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
    {health&&<div className="stats">
     <div className="stat"><small>Provider health</small><strong>{String(health.status||"unknown").toUpperCase()}</strong></div>
     <div className="stat"><small>Specialists online</small><strong>{health.specialists_completed}/{health.specialists_total}</strong></div>
+    <div className="stat"><small>Provider routes</small><strong>{health.provider_count??1} {health.backup_failover_enabled?"with failover":"configured"}</strong></div>
     <div className="stat"><small>Retry attempts</small><strong>{health.retries_attempted??health.retries_used??0}</strong></div>
     <div className="stat"><small>Retries recovered</small><strong>{health.retries_recovered??0}</strong></div>
     <div className="stat"><small>Specialists unavailable</small><strong>{health.specialists_failed}</strong></div>
