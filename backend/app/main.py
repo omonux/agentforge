@@ -2514,15 +2514,29 @@ class CouncilScanRequest(BaseModel):
 async def trading_agent_council_scan(x: CouncilScanRequest):
  try:
   symbol=validate_symbol(x.symbol)
-  venues=await fetch_both_market_candles(symbol,x.timeframe,120)
-  candles=venues["binance"]
-  bybit_candles=venues["bybit"]
-  if not candles or not bybit_candles or candles[-1]["time"] != bybit_candles[-1]["time"]:
-   raise HTTPException(503,"Binance and Bybit completed candles are missing or not aligned. No candidate was approved.")
-  midpoint=(float(candles[-1]["close"])+float(bybit_candles[-1]["close"]))/2
-  divergence=abs(float(candles[-1]["close"])-float(bybit_candles[-1]["close"]))/midpoint*100 if midpoint else 999
-  if divergence>0.35:
-   raise HTTPException(503,f"Cross-exchange price divergence {divergence:.4f}% exceeds the 0.35% review limit. No candidate was approved.")
+  # Binance is the primary research feed. Bybit is an independent cross-check,
+  # not a prerequisite for displaying an analysis report. If it is unavailable
+  # or its candle is not aligned, still return the council output but explicitly
+  # block manual execution eligibility.
+  venue_results=await asyncio.gather(
+   fetch_market_candles("binance",symbol,x.timeframe,120),
+   fetch_market_candles("bybit",symbol,x.timeframe,120),
+   return_exceptions=True,
+  )
+  candles=venue_results[0]
+  bybit_result=venue_results[1]
+  if isinstance(candles,BaseException):
+   raise HTTPException(503,"Binance market data is unavailable. No council analysis could be produced.")
+  if not candles or len(candles)<40:
+   raise HTTPException(503,"Binance returned fewer than 40 completed candles. No council analysis could be produced.")
+  bybit_candles=bybit_result if isinstance(bybit_result,list) else []
+  cross_check={"passed":False,"reason":"Bybit market data is unavailable; analysis is research-only."}
+  if bybit_candles and candles[-1]["time"]==bybit_candles[-1]["time"]:
+   midpoint=(float(candles[-1]["close"])+float(bybit_candles[-1]["close"]))/2
+   divergence=abs(float(candles[-1]["close"])-float(bybit_candles[-1]["close"]))/midpoint*100 if midpoint else 999
+   cross_check={"binance_close":candles[-1]["close"],"bybit_close":bybit_candles[-1]["close"],"price_divergence_percent":round(divergence,6),"passed":divergence<=0.35,"reason":None if divergence<=0.35 else f"Cross-exchange divergence {divergence:.4f}% exceeds the 0.35% review limit."}
+  elif bybit_candles:
+   cross_check["reason"]="Binance and Bybit completed candles are not time-aligned; analysis is research-only."
   signal=build_signal(symbol,candles)
   ai_base,ai_key,ai_model=current_ai_config()
   backup_base,backup_key,backup_model=backup_ai_config()
@@ -2531,13 +2545,20 @@ async def trading_agent_council_scan(x: CouncilScanRequest):
   strategy_row=one("SELECT prompt FROM auto_trade_strategy WHERE id=1")
   strategy_prompt=strategy_row["prompt"] if strategy_row else ""
   result=await run_council(symbol,x.timeframe,candles,signal,ai_base,ai_key,ai_model,timeframe_evidence,strategy_prompt=strategy_prompt,backup_provider=backup_provider)
-  return {"technical_signal":signal,"cross_venue_check":{"binance_close":candles[-1]["close"],"bybit_close":bybit_candles[-1]["close"],"price_divergence_percent":round(divergence,6),"passed":True},"council":result}
+  if not cross_check["passed"]:
+   result["execution_gate"]["manual_review_eligible"]=False
+   result["execution_gate"]["candidate_status"]="BLOCKED"
+   result["execution_gate"]["blockers"].append(cross_check["reason"])
+   result["execution_gate"]["required_next_step"]="Do not create an order. Restore aligned Binance and Bybit market data, then run a fresh council scan."
+  return {"technical_signal":signal,"cross_venue_check":cross_check,"council":result}
+ except HTTPException:
+  raise
  except ValueError as exc:
   raise HTTPException(400,str(exc))
  except RuntimeError as exc:
   raise HTTPException(503,str(exc))
  except httpx.HTTPError:
-  raise HTTPException(503,"Market data or AI provider is temporarily unavailable. No trade was approved.")
+  raise HTTPException(503,"Primary market data or AI provider is temporarily unavailable. No council decision was approved.")
 
 # OMONUX legacy chart-image analysis, protected by the workspace auth middleware above.
 from .omonux_chart_analysis import router as omonux_chart_router

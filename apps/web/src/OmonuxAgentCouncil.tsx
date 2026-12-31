@@ -9,16 +9,21 @@ const defaultAgents=[
  "Strategy Analyst","Skeptic / Red-Team Analyst"
 ];
 export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void}){
- const [symbol,S]=useState("BTCUSDT"),[timeframe,T]=useState("30m"),[busy,B]=useState(false),[result,R]=useState<any>(null);
+ const [symbol,S]=useState("BTCUSDT"),[timeframe,T]=useState("30m"),[busy,B]=useState(false),[result,R]=useState<any>(null),[scanError,E]=useState("");
  async function scan(e:any){
-  e.preventDefault();B(true);R(null);
+  e.preventDefault();B(true);R(null);E("");
   try{
    const response=await apiFetch(API+"/api/v1/trading/agents/scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({symbol,timeframe})});
-   const data=await response.json();
-   if(!response.ok)throw Error(data.detail||"Twelve-agent scan failed");
+   const raw=await response.text();
+   let data:any={};
+   try{data=raw?JSON.parse(raw):{};}catch{throw Error("The council API returned an unreadable response (HTTP "+response.status+"). Please refresh the workspace; if it repeats, contact support with the time of the scan.");}
+   if(!response.ok)throw Error(data.detail||"Twelve-agent scan failed (HTTP "+response.status+").");
+   if(!data.council||!Array.isArray(data.council.agents))throw Error("The API responded, but the council result was incomplete. No decision was approved.");
    R(data);onNotice("Twelve-agent market council completed. Review the votes and risk warnings.");
-  }catch(err){onNotice(err instanceof Error?err.message:"Twelve-agent scan failed");}
-  finally{B(false);}
+  }catch(err){
+   const message=err instanceof Error?err.message:"Twelve-agent scan failed unexpectedly.";
+   E(message);onNotice(message);
+  }finally{B(false);}
  }
  const council=result?.council, counts=council?.vote_counts, health=council?.provider_health;
  return <section id="omx-agent-council" className="panel omx-council">
@@ -31,7 +36,8 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
    </div>
    <button className="primary" disabled={busy}><Bot size={15}/>{busy?"Running 12 specialist agents…":"Run 12-agent analysis"}</button>
   </form>
-  {busy&&<div className="guard"><Activity size={14}/> Each specialist sends a separate analysis request. When an independent backup AI provider is configured, requests are distributed across both providers and can fail over if one is unavailable. This uses provider API tokens; these are not twelve separately hosted models.</div>}
+  {busy&&<div className="guard"><Activity size={14}/> Collecting completed market candles, checking the second exchange, and running the 12 specialists. This can take up to about 90 seconds. Keep this page open; no orders are placed.</div>}
+  {scanError&&<div className="omx-auto-warning" role="alert"><AlertTriangle size={16}/> <b>Council scan failed:</b> {scanError}</div>}
   {!result&&<div className="council-grid">{defaultAgents.map((name,i)=><div className="council-agent" key={name}><span>{String(i+1).padStart(2,"0")}</span><b>{name}</b><em>READY</em></div>)}</div>}
   {council&&<div className="council-result">
    <div className={"council-verdict "+(council.approved?"approved":"blocked")}>
