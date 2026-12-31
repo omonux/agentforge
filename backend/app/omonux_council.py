@@ -34,12 +34,14 @@ SPECIALISTS = [
 
 _ALLOWED = {"BUY", "SELL", "HOLD"}
 
-# Keep fan-out bounded and give both waves enough time to finish. Temporary
-# provider failures receive one bounded retry; permanent quota/auth/model errors
-# are surfaced immediately rather than wasting time or API credits.
-COUNCIL_MAX_CONCURRENCY = 6
+# Start all twelve independent specialist requests in the same fan-out.
+# A six-request semaphore created two waves: slow retries in wave one consumed
+# most of the 70s council deadline, cancelling specialists still waiting in wave
+# two. Twelve slots remove that artificial queue. The deadline covers two 25s
+# attempts plus the maximum 12s provider Retry-After and a small scheduling margin.
+COUNCIL_MAX_CONCURRENCY = 12
 COUNCIL_REQUEST_TIMEOUT_SECONDS = 25
-COUNCIL_TOTAL_DEADLINE_SECONDS = 70
+COUNCIL_TOTAL_DEADLINE_SECONDS = 75
 COUNCIL_MAX_ATTEMPTS = 2
 COUNCIL_RETRY_BASE_SECONDS = 0.5
 COUNCIL_MAX_RETRY_AFTER_SECONDS = 12.0
@@ -413,13 +415,19 @@ async def run_council(
     summary = summarize_votes(votes, signal["side"])
     completed = summary["completed_agents"]
     failed = len(SPECIALISTS) - completed
-    retry_count = sum(max(0, int(vote.get("attempts", 1)) - 1) for vote in votes)
+    retry_attempts = sum(max(0, int(vote.get("attempts", 1)) - 1) for vote in votes)
+    retry_recovered = sum(
+        1 for vote in votes
+        if vote.get("status") == "completed" and int(vote.get("attempts", 1)) > 1
+    )
     provider_health = {
         "status": "healthy" if failed == 0 else ("degraded" if completed else "unavailable"),
         "specialists_total": len(SPECIALISTS),
         "specialists_completed": completed,
         "specialists_failed": failed,
-        "retries_used": retry_count,
+        "retries_attempted": retry_attempts,
+        "retries_recovered": retry_recovered,
+        "retries_used": retry_attempts,  # Backward-compatible alias for older clients.
         "failure_categories": {
             category: sum(1 for item in failure_details if item["category"] == category)
             for category in sorted({item["category"] for item in failure_details})
