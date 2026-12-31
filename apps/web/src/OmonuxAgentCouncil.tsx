@@ -37,7 +37,7 @@ export default function OmonuxAgentCouncil({onNotice}:{onNotice:(s:string)=>void
    <button className="primary" disabled={busy}><Bot size={15}/>{busy?"Running 12 specialist agents…":"Run 12-agent analysis"}</button>
   </form>
   {busy&&<div className="guard"><Activity size={14}/> Collecting completed market candles, checking the second exchange, and running the 12 specialists. This can take up to about 90 seconds. Keep this page open; no orders are placed.</div>}
-  {scanError&&<div className="omx-auto-warning" role="alert"><AlertTriangle size={16}/> **Council scan failed:** {scanError}</div>}
+  {scanError&&<div className="omx-auto-warning" role="alert"><AlertTriangle size={16}/> <b>Council scan failed:</b> {scanError}</div>}
   {!result&&<div className="council-grid">{defaultAgents.map((name,i)=><div className="council-agent" key={name}><span>{String(i+1).padStart(2,"0")}</span><b>{name}</b><em>READY</em></div>)}</div>}
   {council&&<div className="council-result">
    <div className={"council-verdict "+(council.approved?"approved":"blocked")}>
