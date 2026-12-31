@@ -327,7 +327,10 @@ async def _run_specialist(
                 response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
                 provider_specific_rejection = (
                     isinstance(exc, httpx.HTTPStatusError)
-                    and exc.response.status_code in {401, 403, 404}
+                    and (
+                        exc.response.status_code in {401, 403, 404}
+                        or _provider_error_code(exc) in _PERMANENT_PROVIDER_CODES
+                    )
                 )
                 malformed_provider_response = isinstance(exc, (ValueError, KeyError, TypeError))
                 can_fail_over = len(providers) > 1 and (
