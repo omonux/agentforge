@@ -4,7 +4,10 @@ import asyncio
 
 import pytest
 
-from app.omonux_council import (\n    _failure_category, _is_retryable, _parse_vote, _retry_delay_seconds,\n    run_council, summarize_votes,\n)
+from app.omonux_council import (
+    _failure_category, _is_retryable, _parse_vote, _retry_delay_seconds,
+    run_council, summarize_votes,
+)
 
 
 def valid_vote():
