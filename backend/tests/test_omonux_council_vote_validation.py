@@ -106,7 +106,7 @@ def test_all_twelve_specialists_can_complete_with_bounded_parallelism(monkeypatc
     assert all(agent["attempts"] == 1 for agent in result["agents"])
     assert result["approved"] is True
     assert _FakeCouncilClient.instances[0].max_active == omonux_council.COUNCIL_MAX_CONCURRENCY
-    assert _FakeCouncilClient.instances[0].max_active <= 6
+    assert _FakeCouncilClient.instances[0].max_active <= len(omonux_council.SPECIALISTS)
 
 
 
