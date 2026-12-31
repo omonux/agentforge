@@ -908,3 +908,61 @@ def test_omonux_signals_queries_fallback_venues_concurrently(monkeypatch):
         trading_main.omonux_signals(symbols="BTCUSDT", interval="30m"), timeout=1.0))
     assert started == {"binance", "bybit", "coinbase"}
     assert result["signals"][0]["source"] == "Binance Spot closed candles"
+
+
+def test_manual_council_returns_research_when_secondary_venue_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "manual-council.db")
+    candles = [
+        {"time": i, "open": 100 + i, "high": 102 + i,
+         "low": 99 + i, "close": 101 + i, "volume": 1000}
+        for i in range(120)
+    ]
+
+    async def market_data(exchange, symbol, interval="30m", limit=120):
+        if exchange == "bybit":
+            raise httpx.ConnectError("Bybit temporarily unavailable")
+        return candles
+
+    async def fake_timeframes(symbol, timeframe, primary):
+        return {timeframe: primary}
+
+    async def fake_council(*args, **kwargs):
+        return {
+            "approved": True, "approved_direction": "BUY",
+            "completed_agents": 12, "vote_counts": {"BUY": 10, "SELL": 0, "HOLD": 2},
+            "vetoes": [], "execution_gate": {"manual_review_eligible": True,
+            "candidate_status": "READY_FOR_MANUAL_REVIEW", "blockers": []},
+            "agents": [{"id": str(i)} for i in range(12)],
+        }
+
+    monkeypatch.setattr(main, "fetch_market_candles", market_data)
+    monkeypatch.setattr(main, "fetch_council_timeframes", fake_timeframes)
+    monkeypatch.setattr(main, "current_ai_config", lambda: ("https://provider.example/v1", "test-key", "test-model"))
+    monkeypatch.setattr(main, "backup_ai_config", lambda: ("", "", ""))
+    monkeypatch.setattr(main, "run_council", fake_council)
+
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/trading/agents/scan", json={"symbol": "BTCUSDT", "timeframe": "30m"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload["council"]["agents"]) == 12
+    assert payload["cross_venue_check"]["passed"] is False
+    assert payload["council"]["execution_gate"]["manual_review_eligible"] is False
+    assert payload["council"]["execution_gate"]["candidate_status"] == "BLOCKED"
+
+
+def test_manual_council_blocks_when_primary_market_data_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DB", tmp_path / "manual-council-primary-down.db")
+
+    async def market_data(exchange, symbol, interval="30m", limit=120):
+        if exchange == "binance":
+            raise httpx.ConnectError("Binance unavailable")
+        return []
+
+    monkeypatch.setattr(main, "fetch_market_candles", market_data)
+    with TestClient(main.app) as client:
+        login(client, monkeypatch)
+        response = client.post("/api/v1/trading/agents/scan", json={"symbol": "BTCUSDT", "timeframe": "30m"})
+    assert response.status_code == 503
+    assert "Binance market data is unavailable" in response.json()["detail"]
