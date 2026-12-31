@@ -198,7 +198,7 @@ def test_specialist_fails_over_to_independent_backup_provider():
                 return httpx.Response(
                     429, request=request,
                     headers={"retry-after": "30"},
-                    json={"error": {"code": "rate_limit_exceeded"}},
+                    json={"error": {"code": "insufficient_quota"}},
                 )
             request = httpx.Request("POST", url)
             return httpx.Response(
