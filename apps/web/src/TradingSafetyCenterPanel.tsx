@@ -89,7 +89,7 @@ export default function TradingSafetyCenterPanel() {
       </div>
       <div className="operator-research">
         <b><Activity size={14} style={{ verticalAlign: "middle" }} /> Autonomous worker</b>
-        <p style={{ margin: "8px 0" }}><StatePill good={testnetEnabled === false} warning={testnetEnabled}>{testnetEnabled ? "enabled" : snapshot.autonomous?.enabled === false ? "disabled" : "unknown"}</StatePill></p>
+        <p style={{ margin: "8px 0" }}><StatePill good={snapshot.autonomous?.enabled === false} warning={testnetEnabled}>{testnetEnabled ? "enabled" : snapshot.autonomous?.enabled === false ? "disabled" : "unknown"}</StatePill></p>
         <small>{snapshot.autonomous?.symbol || "BTCUSDT"} · Testnet worker</small>
       </div>
     </div>}
