@@ -287,3 +287,23 @@
   .ocyber-send{width:100%}
   .ocyber-refresh{margin-left:0}
 }
+
+/* Playbook selector, finding triage and interoperability cards */
+.ocyber-playbook-pick{display:flex;align-items:center;gap:8px;margin-top:9px}
+.ocyber-playbook-pick label{display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--oc-dim);white-space:nowrap}
+.ocyber-playbook-pick label svg{color:var(--oc-purple-2)}
+.ocyber-playbook-pick select{flex:1;max-width:380px;padding:6px 9px;border:1px solid var(--oc-line);border-radius:8px;background:#060d20;color:var(--oc-text);font-size:10.5px;outline:none}
+.ocyber-playbook-pick select:focus{border-color:var(--oc-purple);box-shadow:0 0 0 2px rgba(139,92,246,.18)}
+.ocyber-filter-row{padding:0 3px 4px}
+.ocyber-filter-row select{width:100%;padding:7px 9px;border:1px solid var(--oc-line);border-radius:8px;background:#060d20;color:var(--oc-text);font-size:10.5px;outline:none}
+.ocyber-triage-note{width:100%;resize:vertical;padding:9px 10px;border:1px solid var(--oc-line);border-radius:9px;background:#060d20;color:var(--oc-text);font-family:var(--oc-mono);font-size:11px;line-height:1.5;outline:none}
+.ocyber-triage-note:focus{border-color:var(--oc-purple);box-shadow:0 0 0 2px rgba(139,92,246,.18)}
+.ocyber-triage-actions{display:flex;flex-wrap:wrap;gap:7px}
+.ocyber-playbook-steps{margin:0;padding-left:17px;display:grid;gap:4px}
+.ocyber-playbook-steps li{font-size:10.5px;color:var(--oc-muted);line-height:1.4}
+.ocyber-playbook-steps b{display:block;color:var(--oc-text);font-size:10.5px}
+.ocyber-playbook-steps small{font-size:9px;color:var(--oc-dim);font-family:var(--oc-mono)}
+.ocyber-interop-list{display:grid;gap:3px}
+.ocyber-interop-list b{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--oc-blue)}
+.ocyber-interop-list ul{margin:0;padding-left:15px;display:grid;gap:2px}
+.ocyber-interop-list li{font-size:10px;color:var(--oc-muted);line-height:1.45}

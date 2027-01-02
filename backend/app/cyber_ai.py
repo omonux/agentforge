@@ -262,6 +262,68 @@ async def chat_completion(
     raise ProviderError(last_error, last_status)
 
 
+def sanitize_plan(
+    plan: dict[str, Any], allowed_tools: set[str] | frozenset[str] | None = None
+) -> dict[str, Any]:
+    """Constrain a model-proposed plan to local allowlisted defensive tools.
+
+    Model output is untrusted guidance: it can describe reasoning but it cannot
+    introduce new tools or executable steps. Unknown tool references are removed.
+    """
+    if allowed_tools is None:
+        from .cyber_playbooks import ALLOWED_LOCAL_TOOLS
+
+        allowed_tools = ALLOWED_LOCAL_TOOLS
+    allowed = set(allowed_tools)
+    if not isinstance(plan, dict):
+        return {}
+    tools: list[str] = []
+    dropped: list[str] = []
+    raw_tools = plan.get("tools")
+    if isinstance(raw_tools, list):
+        for item in raw_tools[:12]:
+            name = str(item or "").strip()[:80]
+            if not name:
+                continue
+            if name in allowed:
+                tools.append(name)
+            else:
+                dropped.append(name)
+    steps: list[dict[str, Any]] = []
+    raw_steps = plan.get("steps")
+    if isinstance(raw_steps, list):
+        for step in raw_steps[:10]:
+            if isinstance(step, dict):
+                title = str(step.get("title") or "Guidance step")[:160]
+                detail = str(step.get("detail") or "")[:400]
+                tool = str(step.get("tool") or "").strip()[:80]
+            elif isinstance(step, str):
+                title, detail, tool = step[:160], "", ""
+            else:
+                continue
+            if tool and tool not in allowed:
+                dropped.append(tool)
+                tool = ""
+            item = {"title": title, "tool": tool, "detail": detail, "advisory": True}
+            if tool:
+                item["tool_allowed"] = True
+            steps.append(item)
+    cautions = []
+    raw_cautions = plan.get("cautions")
+    if isinstance(raw_cautions, list):
+        cautions = [str(c)[:300] for c in raw_cautions[:6]]
+    return {
+        "title": str(plan.get("title") or "")[:160],
+        "summary": str(plan.get("summary") or "")[:1200],
+        "approach": str(plan.get("approach") or "")[:1600],
+        "steps": steps,
+        "tools": list(dict.fromkeys(tools)),
+        "cautions": cautions,
+        "dropped_tools": list(dict.fromkeys(dropped)),
+        "source": "model-assisted (advisory only; deterministic playbook executes local checks)",
+    }
+
+
 def _memory_messages(memory: list[dict[str, Any]]) -> list[dict[str, str]]:
     result: list[dict[str, str]] = []
     for item in memory:
@@ -312,7 +374,7 @@ async def plan_with_model(
                 )
             elif isinstance(step, str):
                 plan["steps"].append({"title": step[:160], "tool": "", "detail": ""})
-    return plan
+    return sanitize_plan(plan)
 
 
 async def synthesize(

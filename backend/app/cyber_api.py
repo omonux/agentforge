@@ -11,7 +11,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import cyber_ai, cyber_analysis, cyber_service as service, cyber_store as store
+from . import cyber_ai, cyber_analysis, cyber_playbooks, cyber_service as service, cyber_store as store
 
 router = APIRouter(prefix="/api/v1/cyber", tags=["OMONUX CYBER"])
 
@@ -20,6 +20,7 @@ class ChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     conversation_id: str | None = Field(default=None, max_length=64)
     provider_id: str | None = Field(default=None, max_length=64)
+    playbook_id: str | None = Field(default=None, max_length=80)
 
 
 class ConversationInput(BaseModel):
@@ -30,6 +31,7 @@ class TaskInput(BaseModel):
     objective: str = Field(min_length=1, max_length=20000)
     intent: str | None = Field(default=None, max_length=40)
     provider_id: str | None = Field(default=None, max_length=64)
+    playbook_id: str | None = Field(default=None, max_length=80)
 
 
 class ProviderCreate(BaseModel):
@@ -76,6 +78,11 @@ class TargetRevoke(BaseModel):
     reason: str = Field(default="", max_length=400)
 
 
+class FindingTriageInput(BaseModel):
+    status: Literal["new", "triaged", "accepted", "false_positive", "risk_accepted", "fixed"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
 def _handle(exc: Exception) -> HTTPException:
     if isinstance(exc, KeyError):
         message = str(exc).strip("'\"") or "Resource not found."
@@ -103,6 +110,21 @@ def cyber_tools():
 @router.get("/labs")
 def cyber_labs():
     return service.lab_catalog()
+
+
+@router.get("/playbooks")
+def cyber_playbooks_catalog():
+    return service.playbook_catalog()
+
+
+@router.get("/rulepacks")
+def cyber_rulepacks_catalog():
+    return service.rulepack_catalog()
+
+
+@router.get("/interop")
+def cyber_interop_status():
+    return service.interop_status()
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +255,12 @@ def delete_conversation(ident: str):
 @router.post("/chat")
 async def cyber_chat(item: ChatInput):
     try:
-        return await service.chat(item.message, conversation_id=item.conversation_id, provider_id=item.provider_id)
+        return await service.chat(
+            item.message,
+            conversation_id=item.conversation_id,
+            provider_id=item.provider_id,
+            playbook_id=item.playbook_id,
+        )
     except (ValueError, KeyError, store.SecretStorageUnavailable, cyber_ai.ProviderError) as exc:
         raise _handle(exc)
 
@@ -255,16 +282,28 @@ def get_task(ident: str):
     if not task:
         raise HTTPException(404, "Task not found.")
     report = next((r for r in store.list_reports(200) if r.get("task_id") == ident), None)
-    return {"task": task, "steps": store.list_steps(ident), "report": report}
+    return {
+        "task": task,
+        "steps": store.list_steps(ident),
+        "agent_events": store.list_agent_events(ident),
+        "report": report,
+    }
 
 
 @router.post("/tasks")
 async def run_task(item: TaskInput):
     intent = item.intent
-    if intent and intent not in cyber_analysis.INTENTS:
+    if intent and not item.playbook_id and intent not in cyber_analysis.INTENTS:
         raise HTTPException(400, "Unsupported intent.")
+    if item.playbook_id and not cyber_playbooks.get_playbook(item.playbook_id):
+        raise HTTPException(404, "Playbook not found.")
     try:
-        return await service.run_task(item.objective, intent=intent, provider_id=item.provider_id)
+        return await service.run_task(
+            item.objective,
+            intent=intent,
+            provider_id=item.provider_id,
+            playbook_id=item.playbook_id,
+        )
     except (ValueError, KeyError, store.SecretStorageUnavailable, cyber_ai.ProviderError) as exc:
         raise _handle(exc)
 
@@ -283,6 +322,49 @@ def get_report(ident: str):
     if not report:
         raise HTTPException(404, "Report not found.")
     return {"report": report}
+
+
+@router.get("/reports/{ident}/export")
+def export_report(ident: str, format: Literal["markdown", "json", "sarif", "skill"] = Query(default="markdown")):
+    try:
+        return service.export_report(ident, format)
+    except KeyError as exc:
+        raise _handle(exc)
+
+
+# ---------------------------------------------------------------------------
+# Finding lifecycle and triage
+# ---------------------------------------------------------------------------
+@router.get("/findings")
+def list_findings(
+    limit: int = Query(default=100, ge=1, le=500),
+    status: Literal["new", "triaged", "accepted", "false_positive", "risk_accepted", "fixed"] | None = Query(default=None),
+    severity: Literal["critical", "high", "medium", "low", "info"] | None = Query(default=None),
+    search: str = Query(default="", max_length=120),
+):
+    return service.findings_overview(
+        limit=limit,
+        status=status or "",
+        severity=severity or "",
+        search=search,
+    )
+
+
+@router.get("/findings/{ident}")
+def get_finding(ident: str):
+    finding = store.get_finding(ident)
+    if not finding:
+        raise HTTPException(404, "Finding not found.")
+    return {"finding": finding}
+
+
+@router.patch("/findings/{ident}")
+def triage_finding(ident: str, item: FindingTriageInput):
+    try:
+        updated = service.triage_finding(ident, status=item.status, note=item.note)
+    except (KeyError, ValueError) as exc:
+        raise _handle(exc)
+    return {"finding": updated}
 
 
 @router.get("/executions")

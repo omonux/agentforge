@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Clock3,
   Copy,
@@ -14,11 +15,13 @@ import {
   LoaderCircle,
   Lock,
   MessageSquare,
+  Network,
   Plus,
   RefreshCw,
   Send,
   ServerCog,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Target,
@@ -65,6 +68,8 @@ const TABS = [
   { id: "command", label: "Command", icon: MessageSquare },
   { id: "tasks", label: "Tasks", icon: Activity },
   { id: "reports", label: "Reports", icon: FileText },
+  { id: "findings", label: "Findings", icon: ShieldAlert },
+  { id: "playbooks", label: "Playbooks", icon: BookOpen },
   { id: "tools", label: "Tool Registry", icon: Wrench },
   { id: "labs", label: "Lab Research", icon: FlaskConical },
   { id: "providers", label: "AI Providers", icon: Cpu },
@@ -92,6 +97,14 @@ export default function OmonuxCyber() {
   const [providersData, setProvidersData] = useState<any>(null);
   const [settingsData, setSettingsData] = useState<any>(null);
   const [targetsData, setTargetsData] = useState<any>(null);
+  const [findingsData, setFindingsData] = useState<any>(null);
+  const [selectedFinding, setSelectedFinding] = useState<any>(null);
+  const [findingNote, setFindingNote] = useState("");
+  const [findingFilter, setFindingFilter] = useState("");
+  const [playbooksData, setPlaybooksData] = useState<any>(null);
+  const [interopData, setInteropData] = useState<any>(null);
+  const [selectedPlaybook, setSelectedPlaybook] = useState("");
+  const [findingBusy, setFindingBusy] = useState("");
   const [providerForm, setProviderForm] = useState({ name: "", base_url: "", model: "", api_key: "", timeout_seconds: 45, max_retries: 2, activate: true });
   const [settingsForm, setSettingsForm] = useState({ memory_window: 20, temperature: 0.2, active_provider_id: "" });
   const [targetForm, setTargetForm] = useState({ label: "", target: "", target_type: "domain", scope_notes: "", allow_active_scan: true });
@@ -115,6 +128,13 @@ export default function OmonuxCyber() {
     });
   };
   const refreshTargets = () => getJson("/api/v1/cyber/targets").then(setTargetsData);
+  const refreshFindings = (statusFilter = findingFilter) =>
+    getJson("/api/v1/cyber/findings" + (statusFilter ? "?status=" + statusFilter : "")).then(d => {
+      setFindingsData(d);
+      setSelectedFinding((current: any) => current ? (d.findings || []).find((f: any) => f.id === current.id) || null : null);
+    });
+  const refreshPlaybooks = () => getJson("/api/v1/cyber/playbooks").then(setPlaybooksData);
+  const refreshInterop = () => getJson("/api/v1/cyber/interop").then(setInteropData);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,6 +150,9 @@ export default function OmonuxCyber() {
         getJson("/api/v1/cyber/labs").then(setLabsData),
         refreshProviders(),
         refreshTargets(),
+        refreshFindings(""),
+        refreshPlaybooks(),
+        refreshInterop(),
       ];
       const results = await Promise.allSettled(jobs);
       if (cancelled) return;
@@ -185,11 +208,11 @@ export default function OmonuxCyber() {
     if (textOverride === undefined) setInput("");
     setMessages(prev => [...prev, { id: "local-" + Date.now(), role: "user", content: text, created: new Date().toISOString(), meta: {} }]);
     try {
-      const result = await postJson("/api/v1/cyber/chat", { message: text, conversation_id: activeConv || null });
+      const result = await postJson("/api/v1/cyber/chat", { message: text, conversation_id: activeConv || null, playbook_id: selectedPlaybook || null });
       const detail = await getJson("/api/v1/cyber/conversations/" + result.conversation_id);
       setActiveConv(result.conversation_id);
       setMessages(detail.messages || []);
-      await Promise.allSettled([refreshStatus(), refreshConvos(), refreshTasks(), refreshReports(), refreshExecutions()]);
+      await Promise.allSettled([refreshStatus(), refreshConvos(), refreshTasks(), refreshReports(), refreshExecutions(), refreshFindings()]);
       if (result.task_id) {
         try { setSelectedTask(await getJson("/api/v1/cyber/tasks/" + result.task_id)); } catch { /* list refresh already happened */ }
       }
@@ -237,6 +260,38 @@ export default function OmonuxCyber() {
     anchor.click();
     URL.revokeObjectURL(url);
     setNotice("Report downloaded.");
+  }
+
+  async function downloadExport(ident: string, fmt: "markdown" | "json" | "sarif" | "skill") {
+    setError("");
+    try {
+      const envelope = await getJson("/api/v1/cyber/reports/" + ident + "/export?format=" + fmt);
+      const blob = new Blob([envelope.content || ""], { type: envelope.content_type || "text/plain" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = envelope.filename || "omonux-cyber-report.txt";
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setNotice("Report exported as " + fmt.toUpperCase() + ".");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Report export failed.");
+    }
+  }
+
+  async function triageFinding(ident: string, status: string) {
+    setError("");
+    setFindingBusy(ident + status);
+    try {
+      const result = await patchJson("/api/v1/cyber/findings/" + ident, { status, note: findingNote });
+      setSelectedFinding(result.finding);
+      await Promise.allSettled([refreshFindings(), refreshStatus()]);
+      setNotice("Finding marked " + status.replace(/_/g, " ") + ".");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Finding could not be updated.");
+    } finally {
+      setFindingBusy("");
+    }
   }
 
   async function saveProvider(e: React.FormEvent) {
@@ -367,7 +422,7 @@ export default function OmonuxCyber() {
         <div className="ocyber-kpi"><Activity size={17} /><div><small>TASKS RUN</small><b>{status?.counts?.tasks ?? 0}</b><span>Persistent execution history</span></div></div>
         <div className="ocyber-kpi"><FileText size={17} /><div><small>REPORTS</small><b>{status?.counts?.reports ?? 0}</b><span>Saved security findings</span></div></div>
         <div className="ocyber-kpi"><Wrench size={17} /><div><small>TOOLS READY</small><b>{status?.tools?.available ?? 0}<em>/{status?.tools?.total ?? 0}</em></b><span>Reused CyberLab registry</span></div></div>
-        <div className="ocyber-kpi"><Target size={17} /><div><small>AUTHORIZED TARGETS</small><b>{scope.authorized ?? 0}<em>/{scope.total ?? 0}</em></b><span>Evidence-gated scope</span></div></div>
+        <div className="ocyber-kpi"><ShieldAlert size={17} /><div><small>OPEN FINDINGS</small><b>{status?.findings?.open ?? 0}<em>/{status?.findings?.total ?? 0}</em></b><span>Lifecycle · {(status?.playbooks ?? 0)} playbooks</span></div></div>
       </div>
 
       <nav className="ocyber-tabs" aria-label="OMONUX CYBER sections">
@@ -375,7 +430,7 @@ export default function OmonuxCyber() {
           const Icon = item.icon;
           return <button key={item.id} type="button" className={tab === item.id ? "ocyber-tab active" : "ocyber-tab"} onClick={() => setTab(item.id)}><Icon size={15} />{item.label}</button>;
         })}
-        <button type="button" className="ocyber-tab ocyber-refresh" onClick={() => { setLoading(true); void Promise.allSettled([refreshStatus(), refreshConvos(), refreshTasks(), refreshReports(), refreshExecutions(), getJson("/api/v1/cyber/tools").then(setToolsData), refreshProviders(), refreshTargets()]).finally(() => setLoading(false)); }} title="Refresh CYBER data"><RefreshCw size={15} className={loading ? "ocyber-spin" : ""} /> Refresh</button>
+        <button type="button" className="ocyber-tab ocyber-refresh" onClick={() => { setLoading(true); void Promise.allSettled([refreshStatus(), refreshConvos(), refreshTasks(), refreshReports(), refreshExecutions(), getJson("/api/v1/cyber/tools").then(setToolsData), refreshProviders(), refreshTargets(), refreshFindings(), refreshPlaybooks(), refreshInterop()]).finally(() => setLoading(false)); }} title="Refresh CYBER data"><RefreshCw size={15} className={loading ? "ocyber-spin" : ""} /> Refresh</button>
       </nav>
 
       {error && <div className="ocyber-banner error" role="alert"><AlertTriangle size={16} />{error}<button type="button" onClick={() => setError("")} aria-label="Dismiss error">×</button></div>}
@@ -453,6 +508,15 @@ export default function OmonuxCyber() {
                 {busy ? <LoaderCircle size={16} className="ocyber-spin" /> : <Send size={16} />} Analyze
               </button>
             </div>
+            <div className="ocyber-playbook-pick">
+              <label htmlFor="ocyber-playbook-select"><BookOpen size={13} /> Playbook</label>
+              <select id="ocyber-playbook-select" value={selectedPlaybook} onChange={event => setSelectedPlaybook(event.target.value)}>
+                <option value="">Auto-detect intent</option>
+                {(playbooksData?.playbooks || []).filter((playbook: any) => playbook.id !== "general-guidance").map((playbook: any) => (
+                  <option key={playbook.id} value={playbook.id}>{playbook.title}</option>
+                ))}
+              </select>
+            </div>
             <div className="ocyber-suggestions">
               {QUICK_PROMPTS.map(item => <button key={item.label} type="button" onClick={() => { setInput(item.prompt); }}>{item.label}</button>)}
             </div>
@@ -516,12 +580,111 @@ export default function OmonuxCyber() {
               <div><span className="ocyber-eyebrow">OMONUX CYBER REPORT · {fmtTime(selectedReport.created)}</span><h3>{selectedReport.title}</h3></div>
               <div className="ocyber-report-actions">
                 <button type="button" className="ocyber-ghost" onClick={() => void copyText(selectedReport.body || "", "Report")}><Copy size={14} /> Copy</button>
-                <button type="button" className="ocyber-ghost" onClick={() => downloadReport(selectedReport)}><Download size={14} /> Download</button>
+                <button type="button" className="ocyber-ghost" onClick={() => void downloadExport(selectedReport.id, "markdown")}><Download size={14} /> MD</button>
+                <button type="button" className="ocyber-ghost" onClick={() => void downloadExport(selectedReport.id, "json")}><Download size={14} /> JSON</button>
+                <button type="button" className="ocyber-ghost" onClick={() => void downloadExport(selectedReport.id, "sarif")}><Download size={14} /> SARIF</button>
+                <button type="button" className="ocyber-ghost" onClick={() => void downloadExport(selectedReport.id, "skill")}><Download size={14} /> Skill</button>
               </div>
             </div>
             <div className="ocyber-chip-row"><span className={sevClass(selectedReport.severity)}>{selectedReport.severity}</span><span className="ocyber-chip">{selectedReport.kind}</span><span className="ocyber-chip">{selectedReport.findings?.length || 0} findings</span></div>
             <pre className="ocyber-report-body">{selectedReport.body}</pre>
           </div>}
+        </div>
+      </div>}
+
+      {tab === "findings" && <div className="ocyber-two-col">
+        <div className="ocyber-list">
+          <div className="ocyber-list-head"><span>FINDING LIFECYCLE</span><small>{findingsData?.summary?.open ?? 0} open · {findingsData?.summary?.total ?? 0} total</small></div>
+          <div className="ocyber-filter-row">
+            <select value={findingFilter} onChange={event => { const value = event.target.value; setFindingFilter(value); void refreshFindings(value); }}>
+              <option value="">All statuses</option>
+              {["new", "triaged", "accepted", "false_positive", "risk_accepted", "fixed"].map(status => <option key={status} value={status}>{status.replace(/_/g, " ")}</option>)}
+            </select>
+          </div>
+          {(findingsData?.findings || []).length === 0 && <p className="ocyber-empty-small">No findings recorded yet. Run an analysis task to populate the lifecycle register.</p>}
+          {(findingsData?.findings || []).map((finding: any) => <button key={finding.id} type="button" className={selectedFinding?.id === finding.id ? "ocyber-list-item active" : "ocyber-list-item"} onClick={() => { setSelectedFinding(finding); setFindingNote(finding.triage_note || ""); }}>
+            <div><b>{finding.title}</b><small>{finding.location || "unspecified"} · {finding.status.replace(/_/g, " ")} · seen {finding.occurrences}x</small></div>
+            <span className={sevClass(finding.severity)}>{finding.severity}</span>
+          </button>)}
+        </div>
+        <div className="ocyber-detail">
+          {!selectedFinding && <div className="ocyber-empty"><ShieldAlert size={26} /><b>Select a finding</b><span>Review evidence, remediation and update its triage status across reports.</span></div>}
+          {selectedFinding && <div className="ocyber-detail-inner">
+            <div className="ocyber-detail-head">
+              <div><span className="ocyber-eyebrow">TRACKED FINDING · {selectedFinding.source_intent || "analysis"}</span><h3>{selectedFinding.title}</h3></div>
+              <div className="ocyber-chip-row"><span className={sevClass(selectedFinding.severity)}>{selectedFinding.severity}</span><span className="ocyber-chip">{selectedFinding.status}</span><span className="ocyber-chip">seen {selectedFinding.occurrences}x</span></div>
+            </div>
+            <div className="ocyber-kv"><span>Fingerprint</span><code>{selectedFinding.fingerprint}</code></div>
+            <div className="ocyber-kv"><span>Location</span><span>{selectedFinding.location || "unspecified"} · confidence {selectedFinding.confidence}</span></div>
+            <div className="ocyber-kv"><span>First seen</span><span>{fmtTime(selectedFinding.first_seen)} · last report {shortId(selectedFinding.last_report_id)}</span></div>
+            <h4>Evidence</h4>
+            <pre className="ocyber-pre tiny">{selectedFinding.evidence || "(no evidence captured)"}</pre>
+            <h4>Explanation</h4>
+            <p className="ocyber-text">{selectedFinding.explanation}</p>
+            <h4>Remediation</h4>
+            <p className="ocyber-text ocyber-remediation"><b>Fix:</b> {selectedFinding.remediation}</p>
+            <h4>Triage note</h4>
+            <textarea className="ocyber-triage-note" rows={3} value={findingNote} onChange={event => setFindingNote(event.target.value)} placeholder="Document why this finding is accepted, fixed or a false positive…" />
+            <div className="ocyber-triage-actions">
+              {(["triaged", "accepted", "false_positive", "risk_accepted", "fixed"] as const).map(status =>
+                <button key={status} type="button" className="ocyber-ghost" disabled={findingBusy !== "" || selectedFinding.status === status} onClick={() => void triageFinding(selectedFinding.id, status)}>
+                  {findingBusy === selectedFinding.id + status ? <LoaderCircle size={14} className="ocyber-spin" /> : <CheckCircle2 size={14} />} {status.replace(/_/g, " ")}
+                </button>
+              )}
+              <button type="button" className="ocyber-ghost" disabled={findingBusy !== "" || selectedFinding.status === "new"} onClick={() => void triageFinding(selectedFinding.id, "new")}><RefreshCw size={14} /> reopen</button>
+            </div>
+            {selectedFinding.last_report_id && <button type="button" className="ocyber-primary" onClick={() => void openReport(selectedFinding.last_report_id)}><FileText size={15} /> Open linked report</button>}
+          </div>}
+        </div>
+      </div>}
+
+      {tab === "playbooks" && <div className="ocyber-section">
+        <div className="ocyber-section-head">
+          <div><span className="ocyber-eyebrow">DETERMINISTIC MULTI-AGENT PLAYBOOKS</span><h3>Specialist agents, coverage and external component evaluation</h3><p>{playbooksData?.execution_model || "Deterministic local specialist stages with persisted agent transcripts."} {playbooksData?.safety || "No shell, network, active scanning or exploitation capability."}</p></div>
+          <div className="ocyber-chip-row"><span className="ocyber-chip">{playbooksData?.playbooks?.length || 0} playbooks</span><span className="ocyber-chip">{playbooksData?.agents?.length || 0} agents</span><span className="ocyber-chip ok">local only</span></div>
+        </div>
+        <div className="ocyber-tool-grid">
+          {(playbooksData?.playbooks || []).map((playbook: any) => <article key={playbook.id} className="ocyber-tool-card">
+            <div className="ocyber-tool-head">
+              <div><span>{String(playbook.intent).replace(/_/g, " ")}</span><h4>{playbook.title}</h4></div>
+              <span className="ocyber-chip">{playbook.stages.length} stages</span>
+            </div>
+            <code className="ocyber-slug">{playbook.id}</code>
+            <p>{playbook.description}</p>
+            <div className="ocyber-tool-flags">
+              {(playbook.agent_names || []).map((agent: string) => <span key={agent}>{agent}</span>)}
+            </div>
+            <ol className="ocyber-playbook-steps">
+              {(playbook.stages || []).map((stage: any, index: number) => <li key={index}><b>{stage.action}</b><small>{stage.agent} · {stage.tool}</small></li>)}
+            </ol>
+            <button type="button" className="ocyber-ghost" onClick={() => { setSelectedPlaybook(playbook.id); setTab("command"); setNotice("Playbook selected: " + playbook.title); }}><BookOpen size={14} /> Use this playbook</button>
+          </article>)}
+        </div>
+        <div className="ocyber-section-head">
+          <div><span className="ocyber-eyebrow">CYBERNEUROVA / STRIX / ATEX REUSE EVALUATION</span><h3>Verified components and non-invasive interoperability</h3><p>{interopData?.reuse_evaluation?.boundary || "No external process is executed and no credential directory is read."}</p></div>
+          <div className="ocyber-chip-row">
+            <span className="ocyber-chip">{interopData?.local_environment?.cyberneurova_cli_present ? "CyberNeurova present" : "CyberNeurova not detected"}</span>
+            <span className="ocyber-chip">{interopData?.local_environment?.strix_present ? "Strix present" : "Strix not detected"}</span>
+            <span className="ocyber-chip ok">no external execution</span>
+          </div>
+        </div>
+        <div className="ocyber-tool-grid">
+          {(interopData?.reuse_evaluation?.evaluated || []).map((item: any) => <article key={item.component} className="ocyber-tool-card">
+            <div className="ocyber-tool-head"><div><span>{item.reuse_decision.replace(/_/g, " ")}</span><h4>{item.component}</h4></div><span className="ocyber-chip">{item.license}</span></div>
+            <p>{item.observed_distribution || item.security_scanner_findings}</p>
+            <div className="ocyber-interop-list"><b>Adopted</b><ul>{(item.what_was_adopted || []).map((line: string) => <li key={line}>{line}</li>)}</ul></div>
+            <div className="ocyber-interop-list"><b>Not reused</b><ul>{(item.what_was_not_reused || []).map((line: string) => <li key={line}>{line}</li>)}</ul></div>
+            <small>{(item.risk_notes || []).join(" ")}</small>
+          </article>)}
+        </div>
+        <div className="ocyber-safety-panel">
+          <Network size={20} />
+          <div><span className="ocyber-eyebrow">AGENT EXCHANGE + OFFLINE CLI</span><h3>Portable exports for external coding agents</h3>
+            <ul>
+              <li>Saved reports export as Markdown, JSON, SARIF 2.1.0 and portable SKILL.md documents.</li>
+              <li>Offline CLI entrypoint: <code>python -m app.cyber_cli analyze code_review FILE --format sarif --fail-on high</code></li>
+              <li>Declarative manifest: {(interopData?.tool_manifest?.tools || []).map((tool: any) => tool.name).join(", ") || "analyze, playbooks, rules"} — wrap at your discretion; OMONUX CYBER never launches external agents.</li>
+            </ul></div>
         </div>
       </div>}
 
@@ -666,7 +829,7 @@ export default function OmonuxCyber() {
         </div>
       </div>}
 
-      <div className="ocyber-footer"><ShieldCheck size={14} /> OMONUX CYBER · defensive cybersecurity workspace · independent from trading and billing · no external scanning from chat</div>
+      <div className="ocyber-footer"><ShieldCheck size={14} /> OMONUX CYBER · defensive cybersecurity workspace · independent from trading and billing · local-only playbooks · no external scanning from chat</div>
     </div>
   );
 }

@@ -9,7 +9,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from . import cyber_ai, cyber_analysis as analysis, cyber_store as store
+from . import (
+    cyber_ai,
+    cyber_analysis as analysis,
+    cyber_interop,
+    cyber_playbooks,
+    cyber_rulepacks,
+    cyber_store as store,
+    cyber_triage,
+)
 
 CAPABILITIES = [
     "Source-code security review (static defensive ruleset)",
@@ -20,6 +28,11 @@ CAPABILITIES = [
     "Incident log triage and timeline support",
     "Security monitoring and detection design",
     "Controlled lab exercises and methodology",
+    "Deterministic multi-agent specialist playbooks with agent transcripts",
+    "Cross-report finding lifecycle, triage and risk scoring",
+    "Markdown, JSON, SARIF 2.1.0 and agent-skill report exports",
+    "Offline CLI for CI-friendly local scans",
+    "Extensible declarative rule packs",
     "Report generation and task history",
 ]
 
@@ -165,6 +178,55 @@ def lab_catalog() -> dict[str, Any]:
     }
 
 
+def playbook_catalog() -> dict[str, Any]:
+    return {
+        "playbooks": cyber_playbooks.list_playbooks(),
+        "agents": cyber_playbooks.list_agents(),
+        "allowed_local_tools": sorted(cyber_playbooks.ALLOWED_LOCAL_TOOLS),
+        "execution_model": "Deterministic local specialist stages with persisted agent transcript. Model planning is advisory and constrained to allowed local tools.",
+        "safety": "No shell, network, active scanning or exploitation capability.",
+    }
+
+
+def rulepack_catalog() -> dict[str, Any]:
+    return cyber_rulepacks.list_rulepacks()
+
+
+def findings_overview(limit: int = 100, status: str = "", severity: str = "", search: str = "") -> dict[str, Any]:
+    findings = store.list_findings(limit, status=status, severity=severity, search=search)
+    return {
+        "findings": findings,
+        "summary": store.findings_summary(),
+        "filters": {"status": status, "severity": severity, "search": search, "limit": limit},
+    }
+
+
+def triage_finding(ident: str, *, status: str, note: str | None = None) -> dict[str, Any]:
+    updated = store.update_finding(ident, status=status, note=note)
+    if not updated:
+        raise KeyError("Finding not found.")
+    _audit("cyber.finding.triaged", entity_type="finding", entity_id=ident, detail=f"status={updated.get('status')}")
+    return updated
+
+
+def export_report(ident: str, fmt: str = "markdown") -> dict[str, Any]:
+    report = store.get_report(ident)
+    if not report:
+        raise KeyError("Report not found.")
+    fmt = (fmt or "markdown").lower()
+    if fmt == "skill":
+        envelope = cyber_interop.skill_export(report)
+    else:
+        envelope = cyber_triage.report_export(report, fmt)
+    envelope["report_id"] = report["id"]
+    envelope["title"] = report["title"]
+    return envelope
+
+
+def interop_status() -> dict[str, Any]:
+    return cyber_interop.interop_status()
+
+
 # ---------------------------------------------------------------------------
 # Status snapshot
 # ---------------------------------------------------------------------------
@@ -197,6 +259,10 @@ def status() -> dict[str, Any]:
         },
         "targets": target_info,
         "labs": len(analysis.LAB_CATALOG),
+        "playbooks": len(cyber_playbooks.PLAYBOOKS),
+        "agents": len(cyber_playbooks.AGENTS),
+        "findings": store.findings_summary(),
+        "rulepacks": len(cyber_rulepacks.list_rulepacks().get("packs") or []),
         "capabilities": CAPABILITIES,
         "recent_tasks": [
             {k: task.get(k) for k in ("id", "title", "intent", "status", "severity", "created")}
@@ -261,40 +327,42 @@ async def run_task(
     intent: str | None = None,
     provider_id: str | None = None,
     memory: list[dict[str, Any]] | None = None,
+    playbook_id: str | None = None,
 ) -> dict[str, Any]:
     objective = (objective or "").strip()
     if not objective:
         raise ValueError("Task objective is required.")
-    if intent is None or intent not in analysis.INTENTS:
-        intent, _ = analysis.classify_intent(objective)
+    if playbook_id:
+        playbook = cyber_playbooks.get_playbook(playbook_id)
+        if not playbook:
+            raise ValueError("Playbook not found.")
+        intent = playbook["intent"]
+    else:
+        if intent is None or intent not in analysis.INTENTS:
+            intent, _ = analysis.classify_intent(objective)
+        playbook = cyber_playbooks.playbook_for_intent(intent)
+        intent = playbook["intent"]
     memory = memory or []
-    settings = store.get_settings()
     provider = None
     provider_note = ""
     try:
         provider = cyber_ai.resolve_provider(provider_id, strict=bool(provider_id))
     except (KeyError, store.SecretStorageUnavailable) as exc:
         provider_note = str(exc)
-    deterministic = analysis.deterministic_plan(intent, objective)
-    plan = dict(deterministic)
+
+    campaign = cyber_playbooks.execute_playbook(objective, playbook["id"], intent=intent)
+    plan = dict(campaign["plan"])
+    plan["intent"] = intent
     provider_used = "deterministic local engine"
     if provider and provider.configured and intent != "general_question":
         try:
             ai_plan = await cyber_ai.plan_with_model(provider, objective, intent, memory)
             if ai_plan:
-                merged = dict(deterministic)
-                for key in ("title", "summary", "approach"):
-                    if ai_plan.get(key):
-                        merged[key] = ai_plan[key]
-                if ai_plan.get("steps"):
-                    # Keep the deterministic steps that map to real local engines, then add model guidance.
-                    merged["steps"] = ai_plan["steps"]
-                if ai_plan.get("tools"):
-                    merged["tools"] = ai_plan["tools"]
-                merged["cautions"] = ai_plan.get("cautions") or []
-                merged["source"] = "model-assisted (defensive engine still executes local checks)"
-                merged["intent"] = intent
-                plan = merged
+                sanitized = cyber_ai.sanitize_plan(ai_plan)
+                plan["model_guidance"] = sanitized
+                plan["cautions"] = sanitized.get("cautions") or []
+                plan["source"] = "model-assisted (advisory; deterministic playbook executes local checks)"
+                plan["intent"] = intent
         except (cyber_ai.ProviderError, ValueError, TypeError) as exc:
             provider_note = f"Model planning unavailable: {exc}"
         except Exception:
@@ -308,14 +376,25 @@ async def run_task(
         provider=provider_used,
     )
     store.update_task(task["id"], status="running", plan=plan)
-    store.add_step(task["id"], 0, "Classify objective", tool="intent-classifier", detail=f"intent={intent}")
+    store.add_step(
+        task["id"],
+        0,
+        "Select deterministic playbook and specialist agents",
+        tool="playbook-selector",
+        detail=f"playbook={playbook['id']} agents={','.join(plan.get('agents') or [])}",
+    )
 
     started = time.monotonic()
     try:
-        result = analysis.execute_intent(intent, objective)
+        result = {
+            "findings": campaign["findings"],
+            "details": campaign["details"],
+            "summary": campaign["summary"],
+        }
         findings = result.get("findings") or []
         details = result.get("details") or {}
         deterministic_summary = str(result.get("summary") or "")
+        store.add_agent_events(task["id"], campaign.get("agent_events") or [])
         for index, step in enumerate(plan.get("steps") or [], start=1):
             store.add_step(
                 task["id"],
@@ -326,7 +405,20 @@ async def run_task(
                 detail=str(step.get("detail") or ""),
             )
         duration_ms = int((time.monotonic() - started) * 1000)
-        primary_tool = (plan.get("tools") or ["local-analysis-engine"])[0]
+        engine_tools = {
+            "static-code-review",
+            "config-posture-review",
+            "dependency-manifest-review",
+            "incident-log-triage",
+            "threat-intel-enrichment",
+            "architecture-checklist",
+            "monitoring-plan",
+            "lab-guidance",
+        }
+        primary_tool = next(
+            (tool for tool in (plan.get("tools") or []) if tool in engine_tools),
+            (plan.get("tools") or ["local-analysis-engine"])[0],
+        )
         store.add_execution(
             task_id=task["id"],
             tool=str(primary_tool),
@@ -382,6 +474,7 @@ async def run_task(
             findings=findings,
             body=body,
         )
+        store.register_report_findings(report["id"], task["id"], intent, findings)
         task_result = {
             "findings": findings,
             "details": details,
@@ -390,6 +483,8 @@ async def run_task(
             "counts": counts,
             "ai_analysis": ai_analysis,
             "provider_note": provider_note,
+            "playbook_id": playbook["id"],
+            "coverage": campaign.get("coverage") or {},
         }
         updated = store.update_task(
             task["id"],
@@ -403,7 +498,7 @@ async def run_task(
             "cyber.task.completed",
             entity_type="task",
             entity_id=task["id"],
-            detail=f"intent={intent} severity={severity} findings={len(findings)} provider={provider_used}",
+            detail=f"intent={intent} playbook={playbook['id']} severity={severity} findings={len(findings)} provider={provider_used}",
         )
         return {"task": updated, "report": report}
     except Exception as exc:
@@ -438,12 +533,20 @@ async def run_task(
         return {"task": failed, "report": report}
 
 
-async def chat(message: str, *, conversation_id: str | None = None, provider_id: str | None = None) -> dict[str, Any]:
+async def chat(
+    message: str,
+    *,
+    conversation_id: str | None = None,
+    provider_id: str | None = None,
+    playbook_id: str | None = None,
+) -> dict[str, Any]:
     message = (message or "").strip()
     if not message:
         raise ValueError("Message is required.")
     if len(message) > 20000:
         raise ValueError("Message is too long (maximum 20,000 characters).")
+    if playbook_id and not cyber_playbooks.get_playbook(playbook_id):
+        raise ValueError("Playbook not found.")
     store.ensure_schema()
     settings = store.get_settings()
     if conversation_id:
@@ -468,30 +571,32 @@ async def chat(message: str, *, conversation_id: str | None = None, provider_id:
     except store.SecretStorageUnavailable as exc:
         provider_note = str(exc)
 
-    if intent != "general_question":
+    if intent != "general_question" or playbook_id:
         outcome = await run_task(
             message,
             conversation_id=conversation["id"],
             intent=intent,
             provider_id=provider_id,
             memory=memory,
+            playbook_id=playbook_id,
         )
         task, report = outcome["task"], outcome["report"]
         response_text = _chat_summary_from_task(task, report)
         if provider_note:
             response_text += f"\n\nProvider note: {provider_note}"
         meta = {
-            "intent": intent,
+            "intent": task.get("intent", intent),
             "task_id": task["id"],
             "report_id": report["id"],
             "severity": task.get("severity", "info"),
+            "playbook_id": (task.get("result") or {}).get("playbook_id", ""),
         }
         store.add_message(conversation["id"], "assistant", response_text, meta)
         store.add_memory(conversation["id"], f"{task.get('intent')}: {message[:160]}", kind="task")
         return {
             "conversation_id": conversation["id"],
             "message": response_text,
-            "intent": intent,
+            "intent": task.get("intent", intent),
             "confidence": confidence,
             "task_id": task["id"],
             "report_id": report["id"],

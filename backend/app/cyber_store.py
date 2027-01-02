@@ -105,6 +105,37 @@ TABLES: tuple[str, ...] = (
         content TEXT NOT NULL,
         created TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS cyber_findings(
+        id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'info',
+        status TEXT NOT NULL DEFAULT 'new',
+        triage_note TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        evidence TEXT NOT NULL DEFAULT '',
+        explanation TEXT NOT NULL DEFAULT '',
+        remediation TEXT NOT NULL DEFAULT '',
+        confidence TEXT NOT NULL DEFAULT 'possible',
+        owasp TEXT NOT NULL DEFAULT '',
+        source_intent TEXT NOT NULL DEFAULT '',
+        first_report_id TEXT NOT NULL DEFAULT '',
+        last_report_id TEXT NOT NULL DEFAULT '',
+        occurrences INTEGER NOT NULL DEFAULT 1,
+        first_seen TEXT NOT NULL,
+        updated TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS cyber_agent_events(
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        seq INTEGER NOT NULL DEFAULT 0,
+        agent TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'completed',
+        detail TEXT NOT NULL DEFAULT '',
+        created TEXT NOT NULL
+    )""",
 )
 
 INDEXES: tuple[str, ...] = (
@@ -114,6 +145,9 @@ INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS cyber_reports_task_idx ON cyber_reports(task_id)",
     "CREATE INDEX IF NOT EXISTS cyber_executions_task_idx ON cyber_executions(task_id)",
     "CREATE INDEX IF NOT EXISTS cyber_memory_conv_idx ON cyber_memory(conversation_id)",
+    "CREATE INDEX IF NOT EXISTS cyber_findings_status_idx ON cyber_findings(status)",
+    "CREATE INDEX IF NOT EXISTS cyber_findings_severity_idx ON cyber_findings(severity)",
+    "CREATE INDEX IF NOT EXISTS cyber_agent_events_task_idx ON cyber_agent_events(task_id)",
 )
 
 
@@ -725,5 +759,195 @@ def list_executions(limit: int = 100) -> list[dict[str, Any]]:
             "SELECT id,task_id,tool,status,input_preview,output_preview,duration_ms,created"
             " FROM cyber_executions ORDER BY created DESC LIMIT ?",
             (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# Finding lifecycle (cross-report dedupe + triage)
+# ---------------------------------------------------------------------------
+_FINDING_FIELDS = (
+    "id,fingerprint,title,severity,status,triage_note,location,evidence,explanation,"
+    "remediation,confidence,owasp,source_intent,first_report_id,last_report_id,occurrences,"
+    "first_seen,updated"
+)
+
+
+def register_report_findings(
+    report_id: str, task_id: str, intent: str, findings: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Persist findings from a report, deduplicating by stable fingerprint."""
+    from . import cyber_triage
+
+    ensure_schema()
+    saved_ids: list[str] = []
+    ts = now()
+    with _db() as conn:
+        for finding in findings or []:
+            if not isinstance(finding, dict):
+                continue
+            fp = str(finding.get("fingerprint") or cyber_triage.fingerprint(finding, intent))
+            existing = conn.execute(
+                "SELECT id,occurrences FROM cyber_findings WHERE fingerprint=?", (fp,)
+            ).fetchone()
+            if existing:
+                current = dict(existing)
+                conn.execute(
+                    "UPDATE cyber_findings SET occurrences=?, last_report_id=?, updated=? WHERE id=?",
+                    (int(current.get("occurrences") or 1) + 1, report_id, ts, current["id"]),
+                )
+                saved_ids.append(str(current["id"]))
+                continue
+            ident = new_id()
+            conn.execute(
+                "INSERT INTO cyber_findings(id,fingerprint,title,severity,status,triage_note,location,"
+                "evidence,explanation,remediation,confidence,owasp,source_intent,first_report_id,"
+                "last_report_id,occurrences,first_seen,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    ident,
+                    fp,
+                    str(finding.get("title") or "Finding")[:200],
+                    str(finding.get("severity") or "info").lower()[:20],
+                    "new",
+                    "",
+                    str(finding.get("location") or "")[:200],
+                    str(finding.get("evidence") or "")[:600],
+                    str(finding.get("explanation") or "")[:1200],
+                    str(finding.get("remediation") or "")[:1200],
+                    str(finding.get("confidence") or "possible")[:20],
+                    str(finding.get("owasp") or "")[:30],
+                    str(intent or "")[:60],
+                    report_id,
+                    report_id,
+                    1,
+                    ts,
+                    ts,
+                ),
+            )
+            saved_ids.append(ident)
+    return [get_finding(ident) or {} for ident in saved_ids]
+
+
+def _public_finding(row: Any) -> dict[str, Any]:
+    return dict(row)
+
+
+def get_finding(ident: str) -> dict[str, Any] | None:
+    ensure_schema()
+    with _db() as conn:
+        row = conn.execute(
+            f"SELECT {_FINDING_FIELDS} FROM cyber_findings WHERE id=?", (ident,)
+        ).fetchone()
+        if not row:
+            row = conn.execute(
+                f"SELECT {_FINDING_FIELDS} FROM cyber_findings WHERE fingerprint=?", (ident,)
+            ).fetchone()
+    return _public_finding(row) if row else None
+
+
+def list_findings(
+    limit: int = 100, status: str = "", severity: str = "", search: str = ""
+) -> list[dict[str, Any]]:
+    ensure_schema()
+    limit = max(1, min(int(limit), 500))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status=?")
+        params.append(status)
+    if severity:
+        clauses.append("severity=?")
+        params.append(severity)
+    if search:
+        clauses.append("(title LIKE ? OR explanation LIKE ? OR location LIKE ?)")
+        needle = f"%{search[:100]}%"
+        params.extend([needle, needle, needle])
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    query = (
+        f"SELECT {_FINDING_FIELDS} FROM cyber_findings{where} ORDER BY updated DESC LIMIT ?"
+    )
+    params.append(limit)
+    with _db() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    return [_public_finding(row) for row in rows]
+
+
+def update_finding(ident: str, *, status: str, note: str | None = None) -> dict[str, Any] | None:
+    from . import cyber_triage
+
+    ensure_schema()
+    status = (status or "").strip().lower()
+    if status not in cyber_triage.STATUSES:
+        raise ValueError("Unsupported triage status.")
+    current = get_finding(ident)
+    if not current:
+        return None
+    ts = now()
+    if note is None:
+        conn_note = current.get("triage_note", "")
+    else:
+        conn_note = note.strip()[:2000]
+    with _db() as conn:
+        conn.execute(
+            "UPDATE cyber_findings SET status=?, triage_note=?, updated=? WHERE id=?",
+            (status, conn_note, ts, current["id"]),
+        )
+    return get_finding(current["id"])
+
+
+def findings_summary() -> dict[str, Any]:
+    from . import cyber_triage
+
+    ensure_schema()
+    with _db() as conn:
+        rows = conn.execute(f"SELECT {_FINDING_FIELDS} FROM cyber_findings").fetchall()
+    findings = [_public_finding(row) for row in rows]
+    summary = cyber_triage.triage_summary(findings)
+    summary["open_by_severity"] = {
+        level: sum(
+            1
+            for f in findings
+            if str(f.get("severity")) == level
+            and str(f.get("status") or "new") not in ("fixed", "false_positive", "risk_accepted")
+        )
+        for level in ("critical", "high", "medium", "low", "info")
+    }
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# Agent campaign transcript
+# ---------------------------------------------------------------------------
+def add_agent_events(task_id: str, events: list[dict[str, Any]]) -> None:
+    if not events:
+        return
+    ensure_schema()
+    ts = now()
+    with _db() as conn:
+        for event in events:
+            conn.execute(
+                "INSERT INTO cyber_agent_events(id,task_id,seq,agent,role,action,status,detail,created)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    new_id(),
+                    task_id,
+                    int(event.get("seq") or 0),
+                    str(event.get("agent") or "agent")[:60],
+                    str(event.get("role") or "")[:120],
+                    str(event.get("action") or "")[:200],
+                    str(event.get("status") or "completed")[:30],
+                    str(event.get("detail") or "")[:800],
+                    ts,
+                ),
+            )
+
+
+def list_agent_events(task_id: str) -> list[dict[str, Any]]:
+    ensure_schema()
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id,task_id,seq,agent,role,action,status,detail,created FROM cyber_agent_events"
+            " WHERE task_id=? ORDER BY seq ASC, created ASC",
+            (task_id,),
         ).fetchall()
     return [dict(row) for row in rows]

@@ -14,6 +14,8 @@ import re
 from collections import Counter
 from typing import Any
 
+from . import cyber_rulepacks
+
 SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 SEVERITY_WEIGHT = {"critical": 12, "high": 8, "medium": 5, "low": 2, "info": 0}
 
@@ -252,11 +254,13 @@ _CODE_RULES: tuple[dict[str, Any], ...] = (
 def scan_code(text: str) -> dict[str, Any]:
     """Pattern-based static review of supplied source text (bounded, read-only)."""
     source = (text or "")[:MAX_INPUT_CHARS]
+    extra_rules, pack_meta = cyber_rulepacks.get_code_rules()
+    rules = list(_CODE_RULES) + list(extra_rules)
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     lines = source.splitlines()
     for line_no, line in enumerate(lines, start=1):
-        for rule in _CODE_RULES:
+        for rule in rules:
             for match in rule["pattern"].finditer(line):
                 key = (rule["id"], line_no)
                 if key in seen:
@@ -295,7 +299,9 @@ def scan_code(text: str) -> dict[str, Any]:
         ),
         "details": {
             "lines_scanned": len(lines),
-            "ruleset": "OMONUX CYBER defensive static ruleset v1",
+            "ruleset": "OMONUX CYBER defensive static ruleset v2 (+ rule packs)",
+            "rules_evaluated": len(rules),
+            "rulepacks": pack_meta,
             "note": "Pattern-based review reduces risk; it is not a compiler-grade SAST engine and does not prove absence of vulnerabilities.",
         },
     }
@@ -1199,6 +1205,7 @@ def build_report(
     severity = max_severity(findings)
     counts = severity_counts(findings)
     title = str(plan.get("title") or "OMONUX CYBER report")
+    playbook_id = plan.get("playbook_id") or ""
     lines = [
         f"# {title}",
         "",
@@ -1207,22 +1214,55 @@ def build_report(
         f"- Overall severity: {severity.upper()}",
         f"- Findings: {len(findings)} (critical {counts['critical']}, high {counts['high']}, medium {counts['medium']}, low {counts['low']})",
         f"- Analysis engine: {provider or 'deterministic local engine'}",
-        "",
-        "## Objective",
-        "",
-        redact(objective, 2000),
-        "",
-        "## Approach",
-        "",
-        str(plan.get("approach") or ""),
-        "",
-        "## Summary",
-        "",
-        summary,
-        "",
-        "## Findings",
-        "",
     ]
+    if playbook_id:
+        lines.append(f"- Playbook: {playbook_id}")
+    if isinstance(plan.get("agents"), list) and plan.get("agents"):
+        lines.append("- Specialist agents: " + ", ".join(str(a) for a in plan["agents"]))
+    lines.extend(
+        [
+            "",
+            "## Objective",
+            "",
+            redact(objective, 2000),
+            "",
+            "## Approach",
+            "",
+            str(plan.get("approach") or ""),
+            "",
+            "## Summary",
+            "",
+            summary,
+            "",
+        ]
+    )
+    coverage = details.get("coverage") if isinstance(details, dict) else None
+    if isinstance(coverage, dict):
+        lines.extend(
+            [
+                "## Coverage",
+                "",
+                f"- Stages completed: {coverage.get('stages_completed', 0)}/{coverage.get('stages_planned', 0)} (failed {coverage.get('stages_failed', 0)})",
+                f"- Evidence size: {coverage.get('input_chars', 0)} character(s), {coverage.get('input_lines', 0)} line(s)",
+                f"- Rules evaluated: {coverage.get('rules_evaluated', 0)}",
+                f"- Findings: {coverage.get('findings_raw', 0)} raw → {coverage.get('findings_reported', 0)} unique ({coverage.get('findings_deduplicated', 0)} deduplicated)",
+            ]
+        )
+        limitations = coverage.get("limitations")
+        if isinstance(limitations, list):
+            for item in limitations:
+                lines.append(f"- Limitation: {item}")
+        lines.append("")
+    events = details.get("agent_events") if isinstance(details, dict) else None
+    if isinstance(events, list) and events:
+        lines.extend(["## Agent transcript", ""])
+        for event in events[:20]:
+            lines.append(
+                f"- {event.get('seq', '')}. **{event.get('agent', 'agent')}** ({event.get('role', 'specialist')}) — "
+                f"{event.get('action', '')} [{event.get('status', 'completed')}]: {event.get('detail', '')}"
+            )
+        lines.append("")
+    lines.extend(["## Findings", ""])
     if not findings:
         lines.append("No findings were produced by the executed checks. This does not prove the absence of vulnerabilities.")
     for index, finding in enumerate(findings, start=1):
@@ -1232,6 +1272,14 @@ def build_report(
                 "",
                 f"- Location: {finding.get('location', 'n/a')}",
                 f"- Confidence: {finding.get('confidence', 'possible')}",
+            ]
+        )
+        if finding.get("risk_score") is not None:
+            lines.append(f"- Risk score: {finding.get('risk_score')}/100")
+        if finding.get("fingerprint"):
+            lines.append(f"- Fingerprint: `{finding.get('fingerprint')}`")
+        lines.extend(
+            [
                 f"- Evidence: `{str(finding.get('evidence', '')).replace('`', '')}`",
                 f"- Explanation: {finding.get('explanation', '')}",
                 f"- Remediation: {finding.get('remediation', '')}",
