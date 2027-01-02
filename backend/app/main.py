@@ -2412,6 +2412,10 @@ app.include_router(workflow_runs_router)
 from .commerce_agent import router as commerce_agent_router
 app.include_router(commerce_agent_router)
 
+# OMONUX CYBER — independent defensive cybersecurity department.
+from .cyber_api import router as cyber_router
+app.include_router(cyber_router)
+
 
 # OMONUX 50-market discovery API. Research-only; this route cannot place orders.
 class HistoricalBacktestRequest(BaseModel):
